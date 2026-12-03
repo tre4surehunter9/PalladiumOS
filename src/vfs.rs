@@ -70,6 +70,9 @@ const F_SETOWN: u64 = 8;
 const F_GETOWN: u64 = 9;
 const O_ASYNC: u64 = 0o20000;
 const F_DUPFD_CLOEXEC: u64 = 1030;
+/// memfd seals (see fcntl_seals).
+const F_ADD_SEALS: u64 = 1033;
+const F_GET_SEALS: u64 = 1034;
 const FD_CLOEXEC: u64 = 1;
 
 // st_mode bits
@@ -90,7 +93,9 @@ const DT_LNK: u8 = 10;
 enum Kind {
     /// The console: reads come from the TTY, writes go to the screen.
     Console,
-    File { loc: Loc, path: String, readable: bool, writable: bool, append: bool },
+    /// `seals`: a memfd's seals (F_ADD_SEALS), shared by its open files;
+    /// None for other files, which can't be sealed.
+    File { loc: Loc, path: String, readable: bool, writable: bool, append: bool, seals: Option<Arc<core::sync::atomic::AtomicU32>> },
     Dir { loc: Loc, path: String },
     /// /dev/null: reads are end-of-file, writes are discarded.
     Null,
@@ -124,6 +129,8 @@ enum Kind {
     Dsp(#[allow(dead_code)] Arc<crate::sound::Dsp>),
     /// /dev/mixer: volumes.
     Mixer,
+    /// /dev/input/eventN: an input device's events (its own queue).
+    Evdev(Arc<crate::evdev::Client>),
 }
 
 struct EventFd {
@@ -209,6 +216,7 @@ fn handle(kind: Kind) -> Handle {
         Kind::Mouse => "/dev/input/mice".to_string(),
         Kind::Dsp(_) => "/dev/dsp".to_string(),
         Kind::Mixer => "/dev/mixer".to_string(),
+        Kind::Evdev(c) => alloc::format!("/dev/input/event{}", c.device()),
     };
     Arc::new(OpenFile { label, desc: Mutex::new(Description { kind, offset: 0, nonblocking: false, dir_snapshot: None, async_io: false, async_owner: 0 }) })
 }
@@ -435,6 +443,10 @@ fn open_path(abs: &str, flags: u64, mode: u64) -> i64 {
                     Ok(()) => Kind::Mixer,
                     Err(e) => return -e,
                 },
+                Device::Event(n) => match crate::evdev::open(n as usize) {
+                    Ok(c) => Kind::Evdev(c),
+                    Err(e) => return -e,
+                },
                 Device::Ptmx => match crate::pty::open_master(nonblocking) {
                     // (its /dev/pts/N entry, for fstat and ttyname)
                     Ok(end) => {
@@ -473,7 +485,7 @@ fn open_path(abs: &str, flags: u64, mode: u64) -> i64 {
                 }
                 crate::mmap::file_truncated(loc.mount, loc.ino, 0);
             }
-            Kind::File { loc, path: abs.to_string(), readable, writable, append: flags & O_APPEND != 0 }
+            Kind::File { loc, path: abs.to_string(), readable, writable, append: flags & O_APPEND != 0, seals: None }
         }
     };
     if let Kind::File { loc, .. } | Kind::Dir { loc, .. } = &kind {
@@ -568,6 +580,23 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> i64 {
             return crate::sound::dsp_ioctl(request, arg);
         }
         Ok(h) if matches!(h.lock().kind, Kind::Mixer) => return crate::sound::mixer_ioctl(request, arg),
+        Ok(h) if matches!(h.lock().kind, Kind::Evdev(_)) => {
+            let Kind::Evdev(c) = &h.lock().kind else { unreachable!() };
+            let c = c.clone();
+            if let Some(r) = crate::evdev::ioctl(&c, request, arg) {
+                return r;
+            }
+            if request == FIONBIO {
+                return match unsafe { user_slice(arg, 4) } {
+                    Some(b) => {
+                        h.lock().nonblocking = u32::from_le_bytes(b.try_into().unwrap()) != 0;
+                        0
+                    }
+                    None => -EFAULT,
+                };
+            }
+            return -ENOTTY;
+        }
         Ok(h) if matches!(h.lock().kind, Kind::Pty { .. }) => {
             // (The description isn't held while it runs: TIOCSWINSZ signals.)
             let Kind::Pty { end, .. } = &h.lock().kind else { unreachable!() };
@@ -898,8 +927,73 @@ pub fn sys_memfd_create(name: u64, flags: u64) -> i64 {
     let fd = open_path(&path, O_RDWR | O_CREAT | O_EXCL | cloexec, 0o600);
     if fd >= 0 {
         let _ = filesystem::remove(&path);
+        // Without MFD_ALLOW_SEALING it's sealed against more seals.
+        let first = if flags & MFD_ALLOW_SEALING != 0 { 0 } else { F_SEAL_SEAL };
+        if let Ok(h) = get(fd as u64) {
+            if let Kind::File { seals, .. } = &mut h.lock().kind {
+                *seals = Some(Arc::new(core::sync::atomic::AtomicU32::new(first)));
+            }
+        }
     }
     fd
+}
+
+/// memfd seals (fcntl F_ADD_SEALS): no more seals, no shrinking, no
+/// growing, no writing (F_SEAL_FUTURE_WRITE: none through new mappings or
+/// writes; existing writable mappings keep working).
+const F_SEAL_SEAL: u32 = 0x1;
+const F_SEAL_SHRINK: u32 = 0x2;
+const F_SEAL_GROW: u32 = 0x4;
+const F_SEAL_WRITE: u32 = 0x8;
+const F_SEAL_FUTURE_WRITE: u32 = 0x10;
+
+/// An open file's seals (0 for files that can't be sealed).
+fn seals_of(kind: &Kind) -> u32 {
+    match kind {
+        Kind::File { seals: Some(s), .. } => s.load(core::sync::atomic::Ordering::SeqCst),
+        _ => 0,
+    }
+}
+
+/// Whether the seals allow writing `len` bytes at `offset` of a file of
+/// `size` bytes: Err(EPERM) if not.
+fn seals_allow_write(seals: u32, offset: u64, len: usize, size: u64) -> Result<(), i64> {
+    if seals & (F_SEAL_WRITE | F_SEAL_FUTURE_WRITE) != 0 && len > 0 {
+        return Err(EPERM);
+    }
+    if seals & F_SEAL_GROW != 0 && offset + len as u64 > size {
+        return Err(EPERM);
+    }
+    Ok(())
+}
+
+/// The seals of an fd's file, for mmap (shared writable mappings of a
+/// write-sealed memfd are refused).
+pub fn fd_seals(fd: u64) -> u32 {
+    get(fd).map_or(0, |h| seals_of(&h.lock().kind))
+}
+
+/// fcntl F_ADD_SEALS / F_GET_SEALS.
+fn fcntl_seals(h: &Handle, add: Option<u32>) -> i64 {
+    let desc = h.lock();
+    let Kind::File { seals: Some(seals), writable, .. } = &desc.kind else { return -EINVAL };
+    let Some(add) = add else { return seals.load(core::sync::atomic::Ordering::SeqCst) as i64 };
+    if add & !(F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_FUTURE_WRITE) != 0 {
+        return -EINVAL;
+    }
+    if !writable {
+        return -EPERM; // (sealing needs the file open for writing)
+    }
+    let mut cur = seals.load(core::sync::atomic::Ordering::SeqCst);
+    loop {
+        if cur & F_SEAL_SEAL != 0 {
+            return -EPERM;
+        }
+        match seals.compare_exchange(cur, cur | add, core::sync::atomic::Ordering::SeqCst, core::sync::atomic::Ordering::SeqCst) {
+            Ok(_) => return 0,
+            Err(now) => cur = now,
+        }
+    }
 }
 
 /// pipe2(fds, flags): fds[0] is the read end, fds[1] the write end.
@@ -976,7 +1070,7 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> i64 {
                     Kind::PipeRead(_) => (O_RDONLY | nb) as i64,
                     Kind::Dir { .. } => O_RDONLY as i64,
                     Kind::Mouse => (O_RDWR | nb | if desc.async_io { O_ASYNC } else { 0 }) as i64,
-                    Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Fb | Kind::Dsp(_) | Kind::Mixer => (O_RDWR | nb) as i64,
+                    Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Fb | Kind::Dsp(_) | Kind::Mixer | Kind::Evdev(_) => (O_RDWR | nb) as i64,
                 }
             }
             // Record locks: granted (see sys_flock). F_GETLK reports
@@ -1010,6 +1104,8 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> i64 {
                 0
             }
             F_GETOWN => slot.handle.lock().async_owner as i64,
+            F_ADD_SEALS => fcntl_seals(&slot.handle, Some(arg as u32)),
+            F_GET_SEALS => fcntl_seals(&slot.handle, None),
             _ => -EINVAL,
         }
     })
@@ -1114,6 +1210,12 @@ pub fn sys_read(fd: u64, buf: &mut [u8]) -> i64 {
             crate::mouse::read(buf, nonblocking)
         }
         Kind::Dsp(_) | Kind::Mixer => -EINVAL, // (no recording)
+        Kind::Evdev(c) => {
+            let c = c.clone();
+            let nonblocking = desc.nonblocking;
+            drop(desc);
+            crate::evdev::read(&c, buf, nonblocking)
+        }
     }
 }
 
@@ -1161,8 +1263,8 @@ pub fn sys_pwrite(fd: u64, bytes: &[u8], offset: u64) -> i64 {
         Ok(h) => h,
         Err(e) => return -e,
     };
-    let (loc, writable, path) = match &h.lock().kind {
-        Kind::File { loc, writable, path, .. } => (*loc, *writable, path.clone()),
+    let (loc, writable, path, seals) = match &h.lock().kind {
+        k @ Kind::File { loc, writable, path, .. } => (*loc, *writable, path.clone(), seals_of(k)),
         Kind::Null => return bytes.len() as i64,
         Kind::Fb => return fb_copy(offset as usize, &mut bytes.to_vec(), true) as i64,
         Kind::Dir { .. } => return -EISDIR,
@@ -1170,6 +1272,12 @@ pub fn sys_pwrite(fd: u64, bytes: &[u8], offset: u64) -> i64 {
     };
     if !writable {
         return -EBADF;
+    }
+    if seals != 0 {
+        let size = mounts::with_fs(loc.mount, |fs| fs.meta(loc.ino)).map_or(0, |m| m.size);
+        if let Err(e) = seals_allow_write(seals, offset, bytes.len(), size) {
+            return -e;
+        }
     }
     match mounts::with_fs(loc.mount, |fs| fs.write(loc.ino, offset, bytes)) {
         Ok(n) => {
@@ -1221,8 +1329,11 @@ pub fn write_handle(h: &Handle, bytes: &[u8]) -> i64 {
             }
             let (loc, append) = (*loc, *append);
             let cur = desc.offset as u64;
+            let seals = seals_of(&desc.kind);
             let result = mounts::with_fs(loc.mount, |fs| {
-                let offset = if append { fs.meta(loc.ino)?.size } else { cur };
+                let size = fs.meta(loc.ino)?.size;
+                let offset = if append { size } else { cur };
+                seals_allow_write(seals, offset, bytes.len(), size)?;
                 // The in-memory filesystem lives in the (small) kernel heap.
                 if fs.name() == "memfs" && offset as usize + bytes.len() > MAX_FILE_SIZE {
                     return Err(EFBIG);
@@ -1272,6 +1383,7 @@ pub fn write_handle(h: &Handle, bytes: &[u8]) -> i64 {
             crate::sound::write(bytes, nonblocking)
         }
         Kind::Mixer => -EINVAL,
+        Kind::Evdev(_) => crate::evdev::write(bytes),
     }
 }
 
@@ -1312,7 +1424,7 @@ pub fn sys_lseek(fd: u64, delta: u64, whence: u64) -> i64 {
         }
         Kind::Dir { .. } => -EINVAL,
         Kind::Null | Kind::Zero | Kind::Random => 0,
-        Kind::Console | Kind::PipeRead(_) | Kind::PipeWrite(_) | Kind::Socket(_) | Kind::Pty { .. } | Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer => -ESPIPE,
+        Kind::Console | Kind::PipeRead(_) | Kind::PipeWrite(_) | Kind::Socket(_) | Kind::Pty { .. } | Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer | Kind::Evdev(_) => -ESPIPE,
         Kind::Fb => {
             let size = crate::vga_buffer::framebuffer().map_or(0, |f| f.1) as i64;
             let base = match whence {
@@ -1380,7 +1492,29 @@ fn stat_loc(loc: Loc, out: &mut [u8]) -> i64 {
         meta.uid,
         meta.gid,
     );
+    if let FileType::CharDevice(dev) = meta.kind {
+        out[40..48].copy_from_slice(&rdev(dev).to_le_bytes()); // st_rdev
+    }
     0
+}
+
+/// A device file's number (major << 8 | minor), Linux's.
+fn rdev(dev: Device) -> u64 {
+    let (major, minor) = match dev {
+        Device::Null => (1, 3),
+        Device::Zero => (1, 5),
+        Device::Random => (1, 9),
+        Device::Tty => (5, 0),
+        Device::Console => (5, 1),
+        Device::Ptmx => (5, 2),
+        Device::Pts(n) => (136, u64::from(n)),
+        Device::Fb => (29, 0),
+        Device::Mouse => (13, 63),
+        Device::Dsp => (14, 3),
+        Device::Mixer => (14, 0),
+        Device::Event(n) => return crate::evdev::rdev(n as usize),
+    };
+    major << 8 | minor
 }
 
 /// fstat(fd, statbuf)
@@ -1393,6 +1527,11 @@ pub fn sys_fstat(fd: u64, out: &mut [u8]) -> i64 {
     match &desc.kind {
         Kind::Console | Kind::Null | Kind::Zero | Kind::Random | Kind::Fb | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer => {
             fill_stat(out, 0, 0, S_IFCHR | 0o666, 1, 0, 0);
+            0
+        }
+        Kind::Evdev(c) => {
+            fill_stat(out, 0, 0, S_IFCHR | 0o660, 1, 0, 0);
+            out[40..48].copy_from_slice(&crate::evdev::rdev(c.device()).to_le_bytes()); // st_rdev
             0
         }
         // The /dev/pts/N entry's stat, so ttyname() can match them up.
@@ -2107,6 +2246,7 @@ pub fn poll_ready(fd: i32, events: i16) -> i16 {
         }
         Kind::Mouse => (if crate::mouse::readable() { POLLIN } else { 0 }) | POLLOUT,
         Kind::Dsp(_) => if crate::sound::writable() { POLLOUT } else { 0 },
+        Kind::Evdev(c) => (if crate::evdev::readable(c) { POLLIN } else { 0 }) | POLLOUT,
         Kind::Epoll(list) => {
             // Readable when something it watches is ready (epolls inside
             // epolls aren't looked into).
@@ -2129,12 +2269,18 @@ pub fn sys_ftruncate(fd: u64, len: u64) -> i64 {
         Ok(h) => h,
         Err(e) => return -e,
     };
-    let (loc, writable) = match &h.lock().kind {
-        Kind::File { loc, writable, .. } => (*loc, *writable),
+    let (loc, writable, seals) = match &h.lock().kind {
+        k @ Kind::File { loc, writable, .. } => (*loc, *writable, seals_of(k)),
         _ => return -EINVAL,
     };
     if !writable {
         return -EINVAL;
+    }
+    if seals & (F_SEAL_SHRINK | F_SEAL_GROW) != 0 {
+        let size = mounts::with_fs(loc.mount, |fs| fs.meta(loc.ino)).map_or(0, |m| m.size);
+        if (len < size && seals & F_SEAL_SHRINK != 0) || (len > size && seals & F_SEAL_GROW != 0) {
+            return -EPERM;
+        }
     }
     match mounts::with_fs(loc.mount, |fs| fs.truncate(loc.ino, len)) {
         Ok(()) => {

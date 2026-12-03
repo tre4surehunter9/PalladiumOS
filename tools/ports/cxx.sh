@@ -41,7 +41,16 @@ cd obj/libstdc++-v3
     CFLAGS="-O2" CXXFLAGS="-O2" >configure.log 2>&1 || { tail -30 configure.log; exit 1; }
 make -j"$(nproc)" >make.log 2>&1 || { grep -B3 -A8 "error" make.log | tail -40; exit 1; }
 make install >install.log 2>&1 || { tail -20 install.log; exit 1; }
-rm -f "$MUSL/lib/"libstdc++*.la "$MUSL/lib/"libsupc++.la
+# Where the build machine's gcc keeps 64-bit libraries (-print-multi-os-directory)
+# goes after the prefix: lib64 on multilib layouts (Gentoo, Fedora, openSUSE).
+# palladium-c++ looks in lib only.
+if [ -d "$MUSL/lib64" ]; then
+    for f in "$MUSL/lib64/"*; do
+        [ -e "$f" ] && mv -f "$f" "$MUSL/lib/"
+    done
+    rmdir "$MUSL/lib64" 2>/dev/null
+fi
+rm -f "$MUSL/lib/"libstdc++*.la "$MUSL/lib/"libsupc++.la "$MUSL/lib/"libstdc++exp.la "$MUSL/lib/"libstdc++fs.la
 
 # _dl_find_object, which the build machine's libgcc_eh (exceptions) needs
 # and musl lacks: tools/ports/cxx/dl_find_object.c, in libdlfo.a.

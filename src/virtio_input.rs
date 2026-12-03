@@ -96,8 +96,10 @@ pub fn init() -> Vec<alloc::string::String> {
         dev.no_interrupts(); // (polled from the timer)
         crate::mouse::reserve(); // (events are taken from the timer)
         let kind = if sends(&dev, EV_ABS as u8, ABS_X) {
+            crate::evdev::register(crate::evdev::TABLET);
             Kind::Tablet { x: axis(&dev, ABS_X as u8), y: axis(&dev, ABS_Y as u8), tablet: crate::mouse::Tablet::new() }
         } else if sends(&dev, EV_REL as u8, REL_X) {
+            crate::evdev::register(crate::evdev::MOUSE);
             Kind::Mouse
         } else {
             Kind::Keyboard
@@ -169,7 +171,8 @@ impl Input {
         match &mut self.kind {
             Kind::Keyboard => {}
             Kind::Mouse => {
-                crate::mouse::report(self.buttons, self.x, -self.y, self.wheel); // (PS/2: up is positive)
+                // (PS/2: up is positive; the IntelliMouse wheel: down)
+                crate::mouse::report(self.buttons, self.x, -self.y, -self.wheel);
                 self.x = 0;
                 self.y = 0;
             }

@@ -35,6 +35,10 @@ cc() {
     install -m 755 -s "$out" "$SYSROOT/bin/$out"
 }
 
+# Debian's copies come from snapshot.debian.org; the ones whose pool path
+# stopped working (moved, or in non-free) by their SHA-1 there (/file/HASH),
+# which doesn't change.
+
 # Fairy-Max 5.0b (Debian's copy, matching its archive), the engine.
 fetch fairymax-5.0b https://snapshot.debian.org/archive/debian/20200101T000000Z/pool/main/f/fairymax/fairymax_5.0b.orig.tar.gz \
     3e36ba168aa10179225f8dd6953d1c39c4cd4526572765b2e9c77717efe3e52f
@@ -69,18 +73,18 @@ printf '%s\n' '-fcp fairymax' '-scp fairymax' > "$SYSROOT/share/xboard/xboard.co
 
 # xjewel 1.6 (Debian's copy): its high scores in /tmp. (It uses open and
 # close without their headers.)
-fetch xjewel-1.6.orig https://snapshot.debian.org/archive/debian/20200101T000000Z/pool/main/x/xjewel/xjewel_1.6.orig.tar.gz \
+fetch xjewel-1.6.orig https://snapshot.debian.org/file/c75ad742548ef0849ab2d414a64525d62a43a899 \
     38188bf9baceee11804b44e46e82e5e767a5430d4d2b6131acc279a955ed01ce
 cc xjewel -include fcntl.h -include unistd.h -DHSCORE_FILE=\"/tmp/xjewel.scores\" -Ibitmaps xw.c jewel.c logic.c panel.c xhscore.c hscore.c game.c intro.c help.c
 
 # xsnow 1.42 (Debian's copy): the last one on Xlib alone (later ones are
 # GTK).
-fetch xsnow-1.42.orig https://snapshot.debian.org/archive/debian/20190101T000000Z/pool/main/x/xsnow/xsnow_1.42.orig.tar.gz \
+fetch xsnow-1.42.orig https://snapshot.debian.org/file/b68c17b436f67da9e8540d93c6fb4d1898c9bee0 \
     89d82ac37c8b86c9308a9a23a311ed4d07c242499fce8dc9607e49f21328dbf1
 cc xsnow xsnow.c toon_root.c
 
 # xroach 4.0 (Debian's copy).
-fetch xroach-4.0 https://snapshot.debian.org/archive/debian/20200101T000000Z/pool/main/x/xroach/xroach_4.0.orig.tar.gz \
+fetch xroach-4.0 https://snapshot.debian.org/file/03b5e68b393cc7cae6e24bafcc97dc49b46862fc \
     1cbbfee918c9c3d4316b1cff0467082391786d72e460baa034a54817a1a6f10e
 cc xroach xroach.c
 

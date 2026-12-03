@@ -303,6 +303,16 @@ fn gtk_display() -> bool {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == "gtk" || l.split_whitespace().any(|w| w == "gtk")))
 }
 
+/// Whether this QEMU has virtio-9p (`-virtfs`): distributions can build it
+/// without (Gentoo: the `virtfs` USE flag), and then QEMU refuses to start
+/// when given `-virtfs`.
+fn has_virtfs() -> bool {
+    Command::new("qemu-system-x86_64")
+        .args(["-device", "help"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("\"virtio-9p-pci\""))
+}
+
 fn is_test_kernel(kernel: &Path) -> bool {
     let name = kernel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let hashed = name.rsplit_once('-').is_some_and(|(_, h)| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -341,10 +351,14 @@ fn find_ovmf() -> Option<PathBuf> {
 /// with a file in it. QEMU does the reading and writing, as you.
 fn share_args(kernel: &Path, test: bool) -> Vec<String> {
     let name = kernel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if test && !name.starts_with("usermode-") {
+        return Vec::new();
+    }
+    if !has_virtfs() {
+        eprintln!("palladium-runner: this QEMU has no virtio-9p (-virtfs), so no shared folder at /host (Gentoo: the virtfs USE flag)");
+        return Vec::new();
+    }
     let dir = if test {
-        if !name.starts_with("usermode-") {
-            return Vec::new();
-        }
         let dir = PathBuf::from("target/test-share");
         let _ = std::fs::remove_dir_all(&dir);
         if std::fs::create_dir_all(dir.join("sub")).is_err() || std::fs::write(dir.join("hello.txt"), "shared by the host\n").is_err() {

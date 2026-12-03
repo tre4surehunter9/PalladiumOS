@@ -425,6 +425,10 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64
                 if prot & PROT_WRITE != 0 && !writable {
                     return -EACCES; // writing to the file needs it open for writing
                 }
+                // A memfd sealed against writing (F_SEAL_WRITE, _FUTURE_WRITE).
+                if prot & PROT_WRITE != 0 && crate::vfs::fd_seals(fd) & 0x18 != 0 {
+                    return -crate::syscall::EPERM;
+                }
                 Some((SharedMem::of_file(loc.mount, loc.ino), offset / 4096))
             }
             Err(_) => return -ENODEV,

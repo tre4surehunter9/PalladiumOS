@@ -46,6 +46,8 @@ pub enum Device {
     Dsp,
     /// /dev/mixer: the sound card's volumes (OSS)
     Mixer,
+    /// /dev/input/eventN: an input device (evdev, see evdev.rs)
+    Event(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

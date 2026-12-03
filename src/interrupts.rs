@@ -142,8 +142,11 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(
 
     let mut port = Port::new(0x60);
     let scancode: u8 = unsafe { port.read() };
-    // Ctrl-C becomes SIGINT (and isn't passed on as a key).
-    if !crate::tty::intercept_scancode(scancode) {
+    // evdev's readers see every key; a program that grabbed the keyboard
+    // gets it to itself. Ctrl-C becomes SIGINT (and isn't passed on as a
+    // key).
+    let grabbed = crate::evdev::ps2_byte(scancode);
+    if !grabbed && !crate::tty::intercept_scancode(scancode) {
         crate::task::keyboard::add_scancode(scancode);
     }
 

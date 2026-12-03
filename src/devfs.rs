@@ -5,7 +5,8 @@
 //! /dev/console (the screen and keyboard), /dev/tty (the opener's
 //! controlling terminal), /dev/ptmx (a new pseudo-terminal) and /dev/pts/N
 //! (the pseudo-terminals in use, see pty.rs), /dev/fb0, the mouse, and
-//! /dev/dsp and /dev/mixer (sound, see sound.rs).
+//! /dev/input/eventN (evdev.rs), and /dev/dsp and /dev/mixer (sound, see
+//! sound.rs).
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -37,11 +38,18 @@ const DEVICES: &[(&str, Device)] = &[
     ("urandom", Device::Random),
     ("zero", Device::Zero),
 ];
-/// /dev/input, and /dev/input/mice in it.
+/// /dev/input, and /dev/input/mice in it, and eventN at EVENT_BASE + N.
 const INPUT_DIR: Ino = 52;
 const MICE: Ino = 53;
+const EVENT_BASE: Ino = 54;
 
 pub struct DevFs;
+
+/// /dev/input/eventN's N, for devices that exist.
+fn event_number(ino: Ino) -> Option<u8> {
+    let n = ino.checked_sub(EVENT_BASE)? as usize;
+    crate::evdev::present(n).then_some(n as u8)
+}
 
 fn pts_number(ino: Ino) -> Option<u32> {
     (PTS_BASE..PTS_BASE + crate::pty::MAX_PTYS as Ino).contains(&ino).then(|| (ino - PTS_BASE) as u32)
@@ -62,7 +70,10 @@ impl FileSystem for DevFs {
             ROOT if name == "shm" => Ok(SHM_DIR),
             ROOT if name == "input" => Ok(INPUT_DIR),
             INPUT_DIR if name == "mice" => Ok(MICE),
-            INPUT_DIR => Err(ENOENT),
+            INPUT_DIR => {
+                let n: u8 = name.strip_prefix("event").and_then(|n| n.parse().ok()).ok_or(ENOENT)?;
+                event_number(EVENT_BASE + n as Ino).map(|n| EVENT_BASE + n as Ino).ok_or(ENOENT)
+            }
             ROOT => DEVICES.iter().position(|(n, _)| *n == name).map(|i| i as Ino + 2).ok_or(ENOENT),
             PTS_DIR => {
                 let n: u32 = name.parse().map_err(|_| ENOENT)?;
@@ -81,6 +92,8 @@ impl FileSystem for DevFs {
             (FileType::Dir, 0o755, 0, 0)
         } else if ino == MICE {
             (FileType::CharDevice(Device::Mouse), 0o660, 0, 0)
+        } else if let Some(n) = event_number(ino) {
+            (FileType::CharDevice(Device::Event(n)), 0o660, 0, 0)
         } else if let Some(n) = pts_number(ino) {
             let (uid, gid, mode) = crate::pty::owner(n).ok_or(ENOENT)?;
             (FileType::CharDevice(Device::Pts(n)), mode, uid, gid)
@@ -119,7 +132,13 @@ impl FileSystem for DevFs {
                 Ok(v)
             }
             SHM_DIR => Ok(Vec::new()),
-            INPUT_DIR => Ok(alloc::vec![("mice".to_string(), MICE, FileType::CharDevice(Device::Mouse))]),
+            INPUT_DIR => {
+                let mut v = alloc::vec![("mice".to_string(), MICE, FileType::CharDevice(Device::Mouse))];
+                for n in (0..crate::evdev::DEVICES).filter(|&n| crate::evdev::present(n)) {
+                    v.push((format!("event{}", n), EVENT_BASE + n as Ino, FileType::CharDevice(Device::Event(n as u8))));
+                }
+                Ok(v)
+            }
             PTS_DIR => Ok(crate::pty::list()
                 .into_iter()
                 .map(|n| (format!("{}", n), PTS_BASE + n as Ino, FileType::CharDevice(Device::Pts(n))))

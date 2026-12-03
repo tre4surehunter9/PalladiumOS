@@ -49,7 +49,7 @@ make -j"$(nproc)" install >make.log 2>&1 || { grep -B2 -A6 "error" make.log | ta
 
 # Links 2.30 (matching Arch's checksum): graphics with the X driver only.
 # (Its configure is autoconf 2.13's: settings in the environment.)
-fetch links-2.30 http://links.twibright.com/download/links-2.30.tar.bz2 \
+fetch links-2.30 https://links.twibright.com/download/links-2.30.tar.bz2 \
     c4631c6b5a11527cdc3cb7872fc23b7f2b25c2b021d596be410dadb40315f166
 CC="$PCC" CPPFLAGS="-I$X/include" LDFLAGS="-L$X/lib -static" \
     LIBS="-lssl -lcrypto -lpng16 -ljpeg -lz $(pkg-config --static --libs x11)" \

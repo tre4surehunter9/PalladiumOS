@@ -425,6 +425,12 @@ fn build_linux_test(root: &std::path::Path) {
         fs::create_dir_all(&lib).unwrap();
         fs::copy(ld, lib.join("ld-linux-x86-64.so.2")).unwrap();
         fs::copy(libc6.unwrap(), lib.join("libc.so.6")).unwrap();
+        // /usr/lib64 -> lib: multilib distributions' glibc (Gentoo, Fedora,
+        // openSUSE) looks for libraries in /lib64 and /usr/lib64 only.
+        let lib64 = sysroot.join("lib64");
+        if fs::symlink_metadata(&lib64).is_err() {
+            let _ = std::os::unix::fs::symlink("lib", &lib64);
+        }
     } else {
         let _ = fs::remove_file(out_dir.join("hello-dyn"));
     }

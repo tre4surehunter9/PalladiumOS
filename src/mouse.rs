@@ -111,6 +111,7 @@ pub fn init() -> bool {
             unsafe { Port::<u8>::new(0x60).read() };
         }
         PRESENT.store(true, Ordering::SeqCst);
+        crate::evdev::register(crate::evdev::MOUSE);
         crate::interrupts::unmask_irq(12);
         true
     })
@@ -134,6 +135,10 @@ pub fn interrupt(byte: u8) {
     if m.got == 3 {
         m.got = 0;
         let p = m.packet;
+        // For evdev: 9-bit moves (the signs in the first byte), up positive.
+        let dx = i32::from(p[1]) - if p[0] & 0x10 != 0 { 256 } else { 0 };
+        let dy = i32::from(p[2]) - if p[0] & 0x20 != 0 { 256 } else { 0 };
+        crate::evdev::rel(p[0] & 7, dx, -dy, 0);
         let imps2 = m.imps2;
         if m.queue.len() + 4 <= MAX_QUEUED {
             m.queue.extend(p);
@@ -156,8 +161,16 @@ pub fn reserve() {
 }
 
 /// A packet from another mouse (a USB one): buttons (bit 0 left, 1 right,
-/// 2 middle), movement right and *up* (as PS/2 counts), and the wheel.
+/// 2 middle), movement right and *up* (as PS/2 counts), and the wheel
+/// (down: positive, as the IntelliMouse protocol counts).
 pub fn report(buttons: u8, dx: i32, dy: i32, wheel: i32) {
+    crate::evdev::rel(buttons, dx, -dy, -wheel);
+    packet(buttons, dx, dy, wheel);
+}
+
+/// A packet for /dev/input/mice only (a tablet's moves made up from its
+/// positions: evdev has the positions themselves).
+fn packet(buttons: u8, dx: i32, dy: i32, wheel: i32) {
     let mut m = MICE.lock();
     let dx = dx.clamp(-255, 255);
     let dy = dy.clamp(-255, 255);
@@ -273,6 +286,7 @@ impl Tablet {
     /// left, 1 right, 2 middle), and the wheel turned `wheel` (up:
     /// positive).
     pub fn update(&mut self, x: i32, y: i32, buttons: u8, wheel: i32) {
+        crate::evdev::abs(x, y, buttons, wheel);
         if take_resync() {
             self.at = None; // (a program set the mouse up: where X put the pointer isn't known)
         }
@@ -280,7 +294,7 @@ impl Tablet {
         if buttons != self.buttons || wheel != 0 {
             // (After the move: a click lands where the pointer went.)
             self.buttons = buttons;
-            report(buttons, 0, 0, -wheel);
+            packet(buttons, 0, 0, -wheel);
         }
     }
 
@@ -293,7 +307,7 @@ impl Tablet {
         // it give up on the right one.
         let pin = |dx: i32, dy: i32, extent: i32| {
             for _ in 0..=extent / PIN_STEP {
-                report(b, dx, dy, 0);
+                packet(b, dx, dy, 0);
             }
         };
         let (mut cx, mut cy) = match self.at {
@@ -319,7 +333,7 @@ impl Tablet {
         let (mut px, mut py) = (0, 0);
         for i in 1..=n {
             let (sx, sy) = (dx * i / n, dy * i / n);
-            report(b, sx - px, -(sy - py), 0); // (PS/2: up is positive)
+            packet(b, sx - px, -(sy - py), 0); // (PS/2: up is positive)
             px = sx;
             py = sy;
         }

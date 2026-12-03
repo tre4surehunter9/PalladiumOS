@@ -31,6 +31,11 @@ const NET_FILES: &[(&str, Ino)] = &[("if_inet6", 14), ("dev", 15), ("route", 16)
 const SYS_DIR: Ino = 18;
 const SYS_FS_DIR: Ino = 19;
 const FILE_NR: Ino = 20;
+/// /proc/bus, /proc/bus/input, and /proc/bus/input/devices (the input
+/// devices, evdev.rs).
+const BUS_DIR: Ino = 21;
+const BUS_INPUT_DIR: Ino = 22;
+const INPUT_DEVICES: Ino = 23;
 /// System files: (name, inode).
 const SYSTEM: &[(&str, Ino)] =
     &[("cmdline", 11), ("cpuinfo", 3), ("diskstats", 17), ("kmsg", 9), ("loadavg", 4), ("meminfo", 5), ("mounts", 6), ("sound", 12), ("stat", 10), ("uptime", 7), ("version", 8)];
@@ -117,6 +122,7 @@ impl ProcFs {
             15 => net_dev(),
             17 => diskstats(),
             FILE_NR => file_nr(),
+            INPUT_DEVICES => crate::evdev::proc_devices(),
             16 => net_route(),
             _ => return Err(EINVAL),
         })
@@ -287,6 +293,12 @@ impl FileSystem for ProcFs {
         if dir == SYS_FS_DIR {
             return if name == "file-nr" { Ok(FILE_NR) } else { Err(ENOENT) };
         }
+        if dir == BUS_DIR {
+            return if name == "input" { Ok(BUS_INPUT_DIR) } else { Err(ENOENT) };
+        }
+        if dir == BUS_INPUT_DIR {
+            return if name == "devices" { Ok(INPUT_DEVICES) } else { Err(ENOENT) };
+        }
         if dir == ROOT {
             if name == "self" {
                 return Ok(SELF);
@@ -296,6 +308,9 @@ impl FileSystem for ProcFs {
             }
             if name == "sys" {
                 return Ok(SYS_DIR);
+            }
+            if name == "bus" {
+                return Ok(BUS_DIR);
             }
             if let Some(&(_, ino)) = SYSTEM.iter().find(|(n, _)| *n == name) {
                 return Ok(ino);
@@ -327,9 +342,9 @@ impl FileSystem for ProcFs {
     }
 
     fn meta(&mut self, ino: Ino) -> FsResult<Meta> {
-        let (kind, perm) = if ino == ROOT || ino == NET_DIR || ino == SYS_DIR || ino == SYS_FS_DIR {
+        let (kind, perm) = if ino == ROOT || ino == NET_DIR || ino == SYS_DIR || ino == SYS_FS_DIR || ino == BUS_DIR || ino == BUS_INPUT_DIR {
             (FileType::Dir, 0o555)
-        } else if NET_FILES.iter().any(|&(_, i)| i == ino) || ino == FILE_NR {
+        } else if NET_FILES.iter().any(|&(_, i)| i == ino) || ino == FILE_NR || ino == INPUT_DEVICES {
             (FileType::File, 0o444)
         } else if ino == SELF {
             (FileType::Symlink, 0o777)
@@ -387,12 +402,19 @@ impl FileSystem for ProcFs {
         if dir == SYS_FS_DIR {
             return Ok(alloc::vec![("file-nr".to_string(), FILE_NR, FileType::File)]);
         }
+        if dir == BUS_DIR {
+            return Ok(alloc::vec![("input".to_string(), BUS_INPUT_DIR, FileType::Dir)]);
+        }
+        if dir == BUS_INPUT_DIR {
+            return Ok(alloc::vec![("devices".to_string(), INPUT_DEVICES, FileType::File)]);
+        }
         if dir == ROOT {
             let mut out: Vec<(String, Ino, FileType)> =
                 SYSTEM.iter().map(|&(n, i)| (n.to_string(), i, FileType::File)).collect();
             out.push(("self".to_string(), SELF, FileType::Symlink));
             out.push(("net".to_string(), NET_DIR, FileType::Dir));
             out.push(("sys".to_string(), SYS_DIR, FileType::Dir));
+            out.push(("bus".to_string(), BUS_DIR, FileType::Dir));
             for p in process::snapshot(None).into_iter().filter(|p| !p.kernel) {
                 out.push((p.pid.to_string(), pid_ino(p.pid, P_DIR), FileType::Dir));
             }

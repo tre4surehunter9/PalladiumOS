@@ -231,7 +231,7 @@ PalladiumOS uses the Linux x86_64 syscall ABI (`rax` = number, arguments in `rdi
 | 306 | syncfs | a full sync |
 | 309 | getcpu | the core it runs on |
 | 318 | getrandom | yes (RDRAND when available) |
-| 319 | memfd_create | an anonymous file in memory (up to 4 MiB) |
+| 319 | memfd_create | an anonymous file in memory (up to 4 MiB), with seals (`fcntl` `F_ADD_SEALS`/`F_GET_SEALS`: shrink, grow, write, future write, seal) |
 | 324 | membarrier | yes (a process's threads never run at the same moment: every command is already satisfied) |
 | 326 | copy_file_range | yes |
 | 332 | statx | yes |
@@ -473,7 +473,9 @@ The tiny user programs used by the tests live in `tests/user_progs` (`./build.sh
 | `/dev` | devfs | `null`, `zero`, `random`, `urandom`, `tty`, `console`, `tty0`/`tty1` (the console), `ptmx`, `pts/N`, `fb0` (the screen), `input/mice` and `psaux` (the mouse), `shm/` |
 | `/proc` | procfs | live process and system information (below) |
 
-**Keyboards**: PS/2, and USB keyboards on an xHCI (USB 3) controller, the USB controller of PCs since about 2012. The kernel sets the controller up, finds keyboards on its ports, and turns their key reports into the same scancodes a PS/2 keyboard sends (with key repeat, which USB keyboards leave to the computer). `cargo run` gives QEMU a USB keyboard, so typing in the window goes through USB. **Mouse**: a PS/2 mouse (IRQ 12), USB mice (the boot protocol), and USB tablets (absolute pointers, found from their HID report descriptor: QEMU's `-device usb-tablet`, which `cargo run` adds), all read from `/dev/input/mice` or `/dev/psaux` with the PS/2 mouse protocol (and the IntelliMouse one, with the wheel), as on Linux. A tablet's positions become moves: X accelerates moves of more than 4 pixels, so they go in steps of at most 2, after putting the pointer in the top left corner (X stops it there) at the start, whenever a program sets the mouse up, and whenever the tablet reaches the left or top edge. As a mouse does (and Linux's mousedev), answers to commands written to `/dev/input/mice` come before movement, and movement not yet read is dropped.
+**Keyboards**: PS/2, and USB keyboards on an xHCI (USB 3) controller, the USB controller of PCs since about 2012. The kernel sets the controller up, finds keyboards on its ports, and turns their key reports into the same scancodes a PS/2 keyboard sends (with key repeat, which USB keyboards leave to the computer). `cargo run` gives QEMU a USB keyboard, so typing in the window goes through USB. **Mouse**: a PS/2 mouse (IRQ 12), USB mice (the boot protocol), and USB tablets (absolute pointers, found from their HID report descriptor: QEMU's `-device usb-tablet`, which `cargo run` adds), all read from `/dev/input/mice` or `/dev/psaux` with the PS/2 mouse protocol (and the IntelliMouse one, with the wheel), as on Linux.
+
+**evdev** (`/dev/input/eventN`, Linux's input event interface, which libinput, SDL and evtest read): `event0` is the keyboard (every PS/2, USB and virtio keyboard), `event1` the mouse (relative moves, buttons and the wheel from PS/2, USB and virtio mice) and `event2` the tablet (absolute positions in screen pixels, from USB and virtio tablets); the mouse and tablet are there when a driver found one. Reading gives `struct input_event`s in groups ended by `EV_SYN`; each open file has its own queue, and one that falls behind gets `SYN_DROPPED`. The ioctls answer as Linux's do: `EVIOCGVERSION`, `EVIOCGID`, `EVIOCGNAME`, `EVIOCGPHYS`, `EVIOCGBIT`, `EVIOCGKEY` (keys down), `EVIOCGABS`, `EVIOCGREP`, `EVIOCSCLOCKID` (libinput's monotonic clock), `EVIOCGRAB` (a program takes a device for itself: a grabbed keyboard's keys don't reach the console) and `EVIOCREVOKE`. Device files have Linux's numbers (`st_rdev`: 13, 64 + N for evdev), and `/proc/bus/input/devices` lists the devices. `test_evdev` and the usermode test kernel check it all. (Wayland needs this, and DRM/KMS next.) A tablet's positions become moves: X accelerates moves of more than 4 pixels, so they go in steps of at most 2, after putting the pointer in the top left corner (X stops it there) at the start, whenever a program sets the mouse up, and whenever the tablet reaches the left or top edge. As a mouse does (and Linux's mousedev), answers to commands written to `/dev/input/mice` come before movement, and movement not yet read is dropped.
 
 Disks work on IDE (QEMU's default machine; the kernel talks ATA through I/O ports) and on **AHCI**, the SATA controller standard of modern PCs (the kernel finds the controller on PCI and moves sectors by DMA). Disk N is QEMU's `-drive ...,index=N`: the IDE position N, or SATA port N. Try it with `cargo run -- -machine q35`, where every disk is on AHCI.
 
@@ -489,13 +491,15 @@ The date comes from the PC's real-time clock, so file times and `date` are real.
 The kernel reports each boot step like Linux with systemd: timestamped facts (`[    0.164] CPU: ...`) and a green `[  OK  ]`, yellow `[ WARN ]` or red `[FAILED]` for each step (paging, heap, interrupts, disks, mounts, programs...), then the login prompt. The log is kept: `dmesg` shows it again (`dmesg -n` without colors), and it's in `/proc/kmsg`.
 
 ## Building and Running
-You need Rust (the nightly toolchain in `rust-toolchain.toml` is picked automatically, with `rust-src` and `llvm-tools-preview`), QEMU, and `mke2fs` (e2fsprogs, for the disk images). Then:
+You need Rust through [rustup](https://rustup.rs) (the nightly toolchain in `rust-toolchain.toml` is picked automatically, with `rust-src` and `llvm-tools-preview`), QEMU, and `mke2fs` (e2fsprogs, for the disk images). Then:
 
 ```sh
 cargo run                  # build and boot in QEMU, with disks and a network card (SSH: port 2222, web: 8080)
 cargo run --release        # the same with an optimized kernel (much faster)
 tools/build-all.sh         # optional: musl and the ported software (see above)
 ```
+
+**A distribution's own Rust** (`/usr/bin/cargo`, as Gentoo's and Arch's `rust` packages install) ignores `rust-toolchain.toml`, and the build stops at once with `` `.json` target specs require -Zjson-target-spec ``: use rustup's `cargo` (`~/.cargo/bin` first in `PATH`, or `~/.cargo/bin/cargo run`). On Gentoo, rustup is `dev-util/rustup` (keyworded `~amd64`; then `rustup-init-gentoo --symlink`). **QEMU without virtio-9p** (Gentoo: the `virtfs` USE flag is off by default) boots without the shared folder at `/host`; the runner says so. The ports build on multilib layouts too (Gentoo, Fedora, openSUSE: GCC installs libstdc++ in `lib64` there, which `tools/ports/cxx.sh` moves to `target/musl/lib`).
 
 `cargo build` builds the kernel. PalladiumOS boots with the [bootloader](https://github.com/rust-osdev/bootloader) crate (0.11): cargo runs kernels through `tools/runner` (built by `build.rs`), which turns the kernel into a bootable disk image (UEFI or BIOS, below) and starts QEMU (with 1 GiB of memory), for `cargo run` and for each test kernel of `cargo test`. To make an image yourself: `target/runner/release/palladium-runner image KERNEL OUT.img` (it runs on its own: `qemu-system-x86_64 -drive format=raw,file=OUT.img`).
 

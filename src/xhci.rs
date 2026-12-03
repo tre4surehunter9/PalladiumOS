@@ -580,7 +580,10 @@ impl Xhci {
             length: u32::from(maxp.clamp(8, REPORT_SIZE as u16)),
             prev: [0; 8],
             held: None,
-            pointer: pointer.map(|layout| Pointer { layout, tablet: crate::mouse::Tablet::new() }),
+            pointer: pointer.map(|layout| {
+                crate::evdev::register(if matches!(layout, Layout::Boot) { crate::evdev::MOUSE } else { crate::evdev::TABLET });
+                Pointer { layout, tablet: crate::mouse::Tablet::new() }
+            }),
         })
     }
 
@@ -884,6 +887,11 @@ impl Keyboard {
 /// the extended keys (arrows, ...), sent with their 0xE0 prefix.
 pub(crate) fn emit(code: u16, press: bool) {
     if code == 0 {
+        return;
+    }
+    // evdev's readers see every key; a program that grabbed the keyboard
+    // gets it to itself.
+    if crate::evdev::scancode(code, press) {
         return;
     }
     let send = |b: u8| {

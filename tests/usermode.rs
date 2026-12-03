@@ -1801,7 +1801,7 @@ fn fastfetch_port_works() {
     let _ = filesystem::make_dir("/tmp");
     assert_eq!(sh("fastfetch --logo none > /tmp/ff 2>&1"), 0);
     let out = file("/tmp/ff");
-    for want in ["OS: PalladiumOS 0.7.5 x86_64", "Kernel: PalladiumOS 0.7.5", "Memory: ", "Disk (/): "] {
+    for want in ["OS: PalladiumOS 0.7.6 x86_64", "Kernel: PalladiumOS 0.7.6", "Memory: ", "Disk (/): "] {
         assert!(out.contains(want), "{:?} missing from:\n{}", want, out);
     }
     assert!(!out.contains("not implemented"), "{}", out);
@@ -2160,8 +2160,11 @@ fn the_clock_is_finer_than_a_tick() {
 
 #[test_case]
 fn man_pages_work() {
-    if palladiumos::mounts::resolve("/usr/bin/man").is_err() {
-        palladiumos::serial_print!("(skipped: mandoc not built) ");
+    // (/usr/bin/man alone isn't enough: BusyBox links its own man there.
+    // The pages checked are the less and nano ports'.)
+    let built = ["/usr/bin/mandoc", "/usr/share/man/man1/less.1", "/usr/share/man/man1/nano.1"];
+    if built.iter().any(|p| palladiumos::mounts::resolve(p).is_err()) {
+        palladiumos::serial_print!("(skipped: mandoc, less or nano not built) ");
         return;
     }
     let _ = filesystem::make_dir("/tmp");
@@ -2531,6 +2534,111 @@ fn avx_registers_are_kept() {
     let status = sh("test_avx > /tmp/avx.out 2>&1");
     assert_eq!(status, 0, "{}", file("/tmp/avx.out"));
     assert!(file("/tmp/avx.out").contains("all checks passed"), "{}", file("/tmp/avx.out"));
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+/// The events queued for an evdev client: (type, code, value).
+fn evdev_events(c: &palladiumos::evdev::Client) -> Vec<(u16, u16, i32)> {
+    use palladiumos::evdev::EVENT_SIZE;
+    let mut buf = [0u8; EVENT_SIZE * 64];
+    let n = palladiumos::evdev::read(c, &mut buf, true);
+    if n <= 0 {
+        return Vec::new();
+    }
+    buf[..n as usize]
+        .chunks(EVENT_SIZE)
+        .map(|e| {
+            let ty = u16::from_le_bytes([e[16], e[17]]);
+            let code = u16::from_le_bytes([e[18], e[19]]);
+            let value = i32::from_le_bytes([e[20], e[21], e[22], e[23]]);
+            (ty, code, value)
+        })
+        .collect()
+}
+
+#[test_case]
+fn evdev_sends_keys_and_moves() {
+    use palladiumos::evdev::{self, *};
+    const SYN: (u16, u16, i32) = (EV_SYN, SYN_REPORT, 0);
+    let kbd = evdev::open(KEYBOARD).expect("open event0");
+    let other = evdev::open(KEYBOARD).expect("a second reader");
+    // PS/2 bytes: A pressed, repeated (pressed again), released; an
+    // extended key (0xE0 0x48: Up); the fake shift around it ignored.
+    for b in [0x1E, 0x1E, 0x9E, 0xE0, 0x2A, 0xE0, 0x48, 0xE0, 0xC8, 0xE0, 0xAA] {
+        assert!(!evdev::ps2_byte(b), "not grabbed");
+    }
+    let want = vec![(EV_KEY, 30, 1), SYN, (EV_KEY, 30, 2), SYN, (EV_KEY, 30, 0), SYN, (EV_KEY, 103, 1), SYN, (EV_KEY, 103, 0), SYN];
+    assert_eq!(evdev_events(&kbd), want);
+    assert_eq!(evdev_events(&other), want, "every reader gets every event");
+    // Left Shift's release is 0xAA (also the keyboard's self-test reply).
+    evdev::ps2_byte(0x2A);
+    evdev::ps2_byte(0xAA);
+    assert_eq!(evdev_events(&kbd), vec![(EV_KEY, 42, 1), SYN, (EV_KEY, 42, 0), SYN]);
+    let _ = evdev_events(&other);
+    // USB and virtio keyboards (set 1 scancodes): Left.
+    evdev::scancode(0xE04B, true);
+    evdev::scancode(0xE04B, false);
+    assert_eq!(evdev_events(&kbd), vec![(EV_KEY, 105, 1), SYN, (EV_KEY, 105, 0), SYN]);
+    let _ = evdev_events(&other);
+
+    // A reader that falls behind: SYN_DROPPED, then the newest events.
+    for _ in 0..200 {
+        evdev::key(30, true);
+        evdev::key(30, false);
+    }
+    let got = evdev_events(&kbd);
+    assert_eq!(got[0], (EV_SYN, SYN_DROPPED, 0), "{:?}", &got[..4]);
+    while !evdev_events(&kbd).is_empty() {}
+    while !evdev_events(&other).is_empty() {}
+
+    // EVIOCGRAB (its argument is the value itself): only the grabber gets
+    // keys, and the console doesn't either.
+    const EVIOCGRAB: u64 = 0x4004_4590;
+    assert_eq!(evdev::ioctl(&kbd, EVIOCGRAB, 1), Some(0));
+    assert_eq!(evdev::ioctl(&other, EVIOCGRAB, 1), Some(-palladiumos::syscall::EBUSY));
+    assert!(evdev::ps2_byte(0x10), "grabbed: the console must not get it");
+    assert!(evdev::ps2_byte(0x90));
+    assert_eq!(evdev_events(&kbd), vec![(EV_KEY, 16, 1), SYN, (EV_KEY, 16, 0), SYN]);
+    assert!(evdev_events(&other).is_empty(), "another reader gets nothing while it's grabbed");
+    drop(kbd); // (closing lets the grab go)
+    assert!(!evdev::ps2_byte(0x10));
+    assert!(!evdev::ps2_byte(0x90));
+    assert_eq!(evdev_events(&other), vec![(EV_KEY, 16, 1), SYN, (EV_KEY, 16, 0), SYN]);
+    drop(other);
+
+    // The mouse: moves (down positive), buttons as they change, the wheel.
+    if evdev::present(MOUSE) {
+        let m = evdev::open(MOUSE).unwrap();
+        evdev::rel(1, 5, -3, 0);
+        evdev::rel(1, 0, 0, 1);
+        evdev::rel(0, 0, 0, 0);
+        assert_eq!(
+            evdev_events(&m),
+            vec![(EV_REL, REL_X, 5), (EV_REL, REL_Y, -3), (EV_KEY, BTN_LEFT, 1), SYN, (EV_REL, REL_WHEEL, 1), SYN, (EV_KEY, BTN_LEFT, 0), SYN]
+        );
+    }
+    // The tablet: positions, only the axes that changed.
+    if evdev::present(TABLET) {
+        let t = evdev::open(TABLET).unwrap();
+        evdev::abs(100, 50, 0, 0);
+        evdev::abs(100, 60, 2, 0);
+        evdev::abs(100, 60, 0, 0);
+        assert_eq!(
+            evdev_events(&t),
+            vec![(EV_ABS, ABS_X, 100), (EV_ABS, ABS_Y, 50), SYN, (EV_ABS, ABS_Y, 60), (EV_KEY, BTN_RIGHT, 1), SYN, (EV_KEY, BTN_RIGHT, 0), SYN]
+        );
+    }
+}
+
+#[test_case]
+fn evdev_and_memfd_seals_for_programs() {
+    // The EVIOC* ioctls, /proc/bus/input/devices, device numbers, and
+    // memfd seals, as a C program sees them (test_evdev).
+    let Some(_) = c_program("test_evdev") else { return };
+    let _ = filesystem::make_dir("/tmp");
+    let status = sh("test_evdev > /tmp/evdev.out 2>&1");
+    assert_eq!(status, 0, "{}", file("/tmp/evdev.out"));
+    assert!(file("/tmp/evdev.out").contains("all checks passed"), "{}", file("/tmp/evdev.out"));
     assert!(only_kernel_left(), "{:?}", process::list());
 }
 
