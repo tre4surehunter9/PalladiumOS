@@ -2996,6 +2996,12 @@ pub fn sys_clock_nanosleep(clock: u64, flags: u64, req: u64, rem: u64) -> i64 {
 
 /// Sleep `total` nanoseconds (rounded up to ticks); EINTR (with the time
 /// left in `rem`, if given) when a signal interrupts it.
+/// Sleep for `ns` nanoseconds in the kernel, for a syscall that paces
+/// itself (DRM page flips). False if a signal cut it short.
+pub fn sleep_for_ns(ns: u64) -> bool {
+    sleep_ns(ns, 0) == 0
+}
+
 fn sleep_ns(total: u64, rem: u64) -> i64 {
     let wake_at = tick_after_ns(total);
     loop {

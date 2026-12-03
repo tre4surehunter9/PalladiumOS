@@ -1,0 +1,14 @@
+#!/bin/sh
+# startweston: start Weston (the Wayland compositor) on the screen, as
+# startx starts X. Weston needs a private runtime directory
+# (XDG_RUNTIME_DIR: its socket, wayland-1, goes there); programs it starts
+# (weston-terminal, from the panel's button) find it on their own. From
+# another terminal: WAYLAND_DISPLAY=wayland-1 and the same XDG_RUNTIME_DIR.
+#   startweston                  the desktop shell (a panel, a background)
+#   startweston --shell=kiosk    one program at a time, full screen
+if [ -z "$XDG_RUNTIME_DIR" ]; then
+    XDG_RUNTIME_DIR="/tmp/runtime-$(id -u)"
+    export XDG_RUNTIME_DIR
+fi
+mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+weston "$@"

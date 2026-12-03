@@ -320,8 +320,8 @@ pub fn rel(btns: u8, dx: i32, dy: i32, wheel: i32) {
     send(MOUSE, &ev[..n]);
 }
 
-/// A tablet's pointer is at (x, y) on the screen, with buttons and the
-/// wheel (up: positive).
+/// A tablet's pointer is at (x, y) on the screen, with buttons. (Its
+/// wheel isn't sent: see capabilities. /dev/input/mice still has it.)
 pub fn abs(x: i32, y: i32, btns: u8, wheel: i32) {
     if !present(TABLET) {
         return;
@@ -340,10 +340,7 @@ pub fn abs(x: i32, y: i32, btns: u8, wheel: i32) {
         }
         s.abs = (x, y);
     }
-    if wheel != 0 {
-        ev[n] = (EV_REL, REL_WHEEL, wheel);
-        n += 1;
-    }
+    let _ = wheel;
     buttons(TABLET, btns, &mut ev, &mut n);
     send(TABLET, &ev[..n]);
 }
@@ -386,13 +383,14 @@ fn capabilities(dev: usize, ev: u16, out: &mut [u8; KEY_BITS / 8]) -> usize {
     match (dev, ev) {
         (KEYBOARD, 0) => [EV_SYN, EV_KEY, EV_MSC, EV_LED, EV_REP].into_iter().for_each(&mut set),
         (MOUSE, 0) => [EV_SYN, EV_KEY, EV_REL].into_iter().for_each(&mut set),
-        (TABLET, 0) => [EV_SYN, EV_KEY, EV_REL, EV_ABS].into_iter().for_each(&mut set),
+        // (No wheel on the tablet: with EV_REL, libudev-zero takes it for a
+        // mouse without X and Y moves, and libinput leaves it out.)
+        (TABLET, 0) => [EV_SYN, EV_KEY, EV_ABS].into_iter().for_each(&mut set),
         (KEYBOARD, EV_KEY) => keyboard_keys().for_each(&mut set),
         (KEYBOARD, EV_MSC) => set(MSC_SCAN),
         (KEYBOARD, EV_LED) => [LED_NUML, LED_CAPSL, LED_SCROLLL].into_iter().for_each(&mut set),
         (MOUSE | TABLET, EV_KEY) => pointer.into_iter().for_each(&mut set),
         (MOUSE, EV_REL) => [REL_X, REL_Y, REL_WHEEL].into_iter().for_each(&mut set),
-        (TABLET, EV_REL) => set(REL_WHEEL),
         (TABLET, EV_ABS) => [ABS_X, ABS_Y].into_iter().for_each(&mut set),
         _ => {}
     }
@@ -427,29 +425,82 @@ pub fn proc_devices() -> alloc::string::String {
             _ => alloc::format!("mouse0 event{dev} "),
         };
         let _ = writeln!(s, "H: Handlers={handlers}");
-        let mut buf = [0u8; KEY_BITS / 8];
         for (label, ev) in [("EV", 0), ("KEY", EV_KEY), ("REL", EV_REL), ("ABS", EV_ABS), ("MSC", EV_MSC), ("LED", EV_LED)] {
-            let len = capabilities(dev, ev, &mut buf);
             if ev != 0 && !bit_set(&capabilities_types(dev), ev) {
                 continue;
             }
-            // As longs, highest first, leading zero longs left out.
-            let longs: alloc::vec::Vec<u64> =
-                buf[..len].chunks(8).map(|c| c.iter().rev().fold(0u64, |a, &b| a << 8 | u64::from(b))).collect();
-            let top = longs.iter().rposition(|&l| l != 0).unwrap_or(0);
-            let _ = write!(s, "B: {label}=");
-            for (i, l) in longs[..=top].iter().rev().enumerate() {
-                if i > 0 {
-                    let _ = write!(s, " {l:x}");
-                } else {
-                    let _ = write!(s, "{l:x}");
-                }
-            }
-            let _ = writeln!(s);
+            let _ = writeln!(s, "B: {label}={}", capability_string(dev, ev));
         }
         let _ = writeln!(s);
     }
     s
+}
+
+/// A capability bitmap as Linux prints it (/proc/bus/input/devices,
+/// /sys/class/input/inputN/capabilities/*): longs in hex, highest first,
+/// leading zero longs left out.
+fn capability_string(dev: usize, ev: u16) -> alloc::string::String {
+    use core::fmt::Write;
+    let mut buf = [0u8; KEY_BITS / 8];
+    let len = capabilities(dev, ev, &mut buf);
+    let longs: alloc::vec::Vec<u64> =
+        buf[..len.max(8)].chunks(8).map(|c| c.iter().rev().fold(0u64, |a, &b| a << 8 | u64::from(b))).collect();
+    let top = longs.iter().rposition(|&l| l != 0).unwrap_or(0);
+    let mut s = alloc::string::String::new();
+    for (i, l) in longs[..=top].iter().rev().enumerate() {
+        let _ = if i > 0 { write!(s, " {l:x}") } else { write!(s, "{l:x}") };
+    }
+    s
+}
+
+/// /sys entries for the devices, as Linux's (what libudev and libinput
+/// read): /sys/devices/virtual/input/inputN (name, phys, id/, capabilities/,
+/// properties, uevent) with eventN in it (dev, uevent: MAJOR, MINOR,
+/// DEVNAME), /sys/class/input/{inputN,eventN} and /sys/dev/char/13:6N
+/// pointing at them.
+pub fn populate_sysfs() {
+    use crate::filesystem::{make_dir, write_file};
+    use alloc::format;
+    // (/sys/dev/block too, if empty: libudev-zero gives up without it.)
+    for d in ["/sys/devices/virtual", "/sys/devices/virtual/input", "/sys/class", "/sys/class/input", "/sys/dev", "/sys/dev/char", "/sys/dev/block"] {
+        let _ = make_dir(d);
+    }
+    for dev in (0..DEVICES).filter(|&d| present(d)) {
+        let input = format!("/sys/devices/virtual/input/input{dev}");
+        let event = format!("{input}/event{dev}");
+        for d in [&input, &format!("{input}/id"), &format!("{input}/capabilities"), &event] {
+            let _ = make_dir(d);
+        }
+        let [bus, vendor, product, version] = id(dev);
+        let _ = write_file(&format!("{input}/name"), &format!("{}\n", name(dev)));
+        let _ = write_file(&format!("{input}/phys"), &format!("palladium/input{dev}\n"));
+        let _ = write_file(&format!("{input}/uniq"), "\n");
+        let _ = write_file(&format!("{input}/properties"), "0\n");
+        for (file, v) in [("bustype", bus), ("vendor", vendor), ("product", product), ("version", version)] {
+            let _ = write_file(&format!("{input}/id/{file}"), &format!("{v:04x}\n"));
+        }
+        let mut uevent = format!(
+            "PRODUCT={bus:x}/{vendor:x}/{product:x}/{version:x}\nNAME=\"{}\"\nPHYS=\"palladium/input{dev}\"\nPROP=0\n",
+            name(dev)
+        );
+        for (file, label, ev) in [("ev", "EV", 0), ("key", "KEY", EV_KEY), ("rel", "REL", EV_REL), ("abs", "ABS", EV_ABS), ("msc", "MSC", EV_MSC), ("led", "LED", EV_LED), ("sw", "SW", 0x05), ("ff", "FF", 0x15), ("snd", "SND", 0x12)] {
+            let caps = capability_string(dev, ev);
+            let _ = write_file(&format!("{input}/capabilities/{file}"), &format!("{caps}\n"));
+            if (ev == 0 || bit_set(&capabilities_types(dev), ev)) && caps != "0" {
+                uevent.push_str(&format!("{label}={caps}\n"));
+            }
+        }
+        let _ = write_file(&format!("{input}/uevent"), &uevent);
+        let minor = 64 + dev;
+        let _ = write_file(&format!("{event}/dev"), &format!("13:{minor}\n"));
+        let _ = write_file(&format!("{event}/uevent"), &format!("MAJOR=13\nMINOR={minor}\nDEVNAME=input/event{dev}\n"));
+        let _ = crate::mounts::symlink("../../../../class/input", &format!("{input}/subsystem"));
+        let _ = crate::mounts::symlink("../../../../../class/input", &format!("{event}/subsystem"));
+        let _ = crate::mounts::symlink("..", &format!("{event}/device"));
+        let _ = crate::mounts::symlink(&format!("../../devices/virtual/input/input{dev}"), &format!("/sys/class/input/input{dev}"));
+        let _ = crate::mounts::symlink(&format!("../../devices/virtual/input/input{dev}/event{dev}"), &format!("/sys/class/input/event{dev}"));
+        let _ = crate::mounts::symlink(&format!("../../devices/virtual/input/input{dev}/event{dev}"), &format!("/sys/dev/char/13:{minor}"));
+    }
 }
 
 fn capabilities_types(dev: usize) -> [u8; KEY_BITS / 8] {

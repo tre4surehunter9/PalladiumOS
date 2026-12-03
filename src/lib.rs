@@ -150,6 +150,7 @@ pub mod virtio;
 pub mod virtio_gpu;
 pub mod virtio_blk;
 pub mod fw_cfg;
+pub mod drm;
 pub mod evdev;
 pub mod virtio_rng;
 pub mod virtio_input;

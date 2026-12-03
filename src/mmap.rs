@@ -414,7 +414,16 @@ pub fn sys_mmap(addr: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64
         if !shared || offset.saturating_add(len) > page_up(size) {
             return -EINVAL;
         }
-        return map_device(addr, len, prot, flags, phys + offset);
+        return map_device(addr, len, prot, flags, phys + offset, crate::vga_buffer::framebuffer_is_ram());
+    }
+    // A DRM dumb buffer (/dev/dri/card0, at the offset MAP_DUMB gave):
+    // ordinary memory, mapped cached.
+    if !anon && crate::vfs::fd_is_drm(fd) {
+        let Some((phys, _)) = crate::drm::buffer_for_offset(offset, len) else { return -EINVAL };
+        if !shared {
+            return -EINVAL;
+        }
+        return map_device(addr, len, prot, flags, phys, true);
     }
     // The shared memory to map, if shared: a bad fd leaves nothing mapped.
     let mem = if shared && anon {
@@ -554,11 +563,12 @@ pub fn detach(addr: u64) -> Result<Arc<SharedMem>, i64> {
 }
 
 /// Map device memory at `phys` (the framebuffer): eagerly, uncounted.
-fn map_device(addr: u64, len: u64, prot: u64, flags: u64, phys: u64) -> i64 {
+fn map_device(addr: u64, len: u64, prot: u64, flags: u64, phys: u64, ram: bool) -> i64 {
     let fixed = flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0;
-    // Video memory uncached; a virtio GPU's framebuffer is ordinary memory
-    // (the device copies it when told), so cached: much faster to draw in.
-    let caching = if crate::vga_buffer::framebuffer_is_ram() { F::empty() } else { F::NO_CACHE | F::WRITE_THROUGH };
+    // Video memory uncached; ordinary memory (a virtio GPU's framebuffer,
+    // which the device copies when told; DRM's dumb buffers) cached: much
+    // faster to draw in.
+    let caching = if ram { F::empty() } else { F::NO_CACHE | F::WRITE_THROUGH };
     let f = flags_for(prot).unwrap_or(F::PRESENT) | memory::DEVICE | caching;
     let mut maps = process::with_current_mm(|mm| core::mem::take(&mut mm.maps));
     let result = (|| {
@@ -710,24 +720,100 @@ pub fn sys_mprotect(addr: u64, len: u64, prot: u64) -> i64 {
     0
 }
 
-/// mremap(addr, old_len, new_len, flags): resizing isn't supported (libc
-/// falls back to allocating and copying): ENOMEM, or EFAULT if the old
-/// range isn't memory at all, as on Linux. (musl measures the main
-/// thread's stack by probing downwards until EFAULT.)
-pub fn sys_mremap(addr: u64, old_len: u64) -> i64 {
-    if addr & 0xfff != 0 {
+/// mremap(addr, old_len, new_len, flags, new_addr): resize mmap'd memory.
+/// Smaller: the end is unmapped. Bigger: in place when the pages after it
+/// are free (their memory comes on first touch: the shared memory's for a
+/// shared mapping, zeros otherwise), else, with MREMAP_MAYMOVE, somewhere
+/// else (MREMAP_FIXED: at `new_addr`): the pages already there move (their
+/// page table entries: nothing is copied), and the old range is freed.
+/// (libwayland grows its shared memory pools this way; musl's realloc of
+/// big blocks too.)
+///
+/// A range that isn't one mmap'd mapping (the main thread's stack) can't be
+/// resized: ENOMEM, or EFAULT if it isn't memory at all, as on Linux. (musl
+/// measures that stack by growing it a page at a time until EFAULT.)
+pub fn sys_mremap(addr: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -> i64 {
+    const MREMAP_MAYMOVE: u64 = 1;
+    const MREMAP_FIXED: u64 = 2;
+    if addr & 0xfff != 0 || new_len == 0 || flags & !(MREMAP_MAYMOVE | MREMAP_FIXED) != 0 {
         return -EINVAL;
     }
-    let end = addr.saturating_add(page_up(old_len.max(1)));
+    if flags & MREMAP_FIXED != 0 && (flags & MREMAP_MAYMOVE == 0 || new_addr & 0xfff != 0) {
+        return -EINVAL;
+    }
+    let old_len = page_up(old_len.max(1));
+    let new_len = page_up(new_len);
+    let end = addr.saturating_add(old_len);
     if !in_user_space(addr, end) {
         return -crate::syscall::EFAULT;
     }
-    let mut mapped = 0u64;
-    memory::for_each_mapped(process::current_p4(), addr, end, |_| mapped += 1);
-    let reserved = process::with_current_mm(|mm| mm.maps.iter().any(|m| m.start <= addr && end <= m.end));
-    if mapped == (end - addr) / 4096 || reserved {
-        -ENOMEM
-    } else {
-        -crate::syscall::EFAULT
+    drain_deferred();
+    let mut maps = process::with_current_mm(|mm| core::mem::take(&mut mm.maps));
+    let result = (|| {
+        let Some(map) = maps.iter().find(|m| m.start <= addr && end <= m.end).cloned() else {
+            // Not one mapping (see above).
+            let mut mapped = 0u64;
+            memory::for_each_mapped(process::current_p4(), addr, end, |_| mapped += 1);
+            let reserved = maps.iter().any(|m| m.start < end && addr < m.end);
+            return Err(if mapped == old_len / 4096 || reserved { ENOMEM } else { crate::syscall::EFAULT });
+        };
+        // Smaller (or the same), in place.
+        if new_len <= old_len && flags & MREMAP_FIXED == 0 {
+            unmap_pages(addr + new_len, end);
+            forget(&mut maps, addr + new_len, end);
+            return Ok(addr);
+        }
+        // Bigger, in place, if the pages after it are free.
+        if flags & MREMAP_FIXED == 0 && map.end == end && !in_use(&maps, end, addr + new_len) && in_user_space(addr, addr + new_len) {
+            if let Some(m) = maps.iter_mut().find(|m| m.start == map.start) {
+                m.end = addr + new_len;
+            }
+            return Ok(addr);
+        }
+        if flags & MREMAP_MAYMOVE == 0 {
+            return Err(ENOMEM);
+        }
+        // Elsewhere: where asked (whatever was there goes), or a free range.
+        let dest = if flags & MREMAP_FIXED != 0 {
+            if !in_user_space(new_addr, new_addr + new_len) || (new_addr < end && addr < new_addr + new_len) {
+                return Err(EINVAL);
+            }
+            unmap_pages(new_addr, new_addr + new_len);
+            forget(&mut maps, new_addr, new_addr + new_len);
+            new_addr
+        } else {
+            find_free(&maps, 0, new_len).ok_or(ENOMEM)?
+        };
+        // The pages there now move over (as many as fit).
+        let keep = old_len.min(new_len);
+        let p4 = process::current_p4();
+        let mut present = Vec::new();
+        memory::for_each_mapped(p4, addr, addr + keep, |a| present.push(a));
+        {
+            let mut mapper = memory::mapper_for(p4);
+            let mut alloc = FRAME_ALLOCATOR.lock();
+            let frames = alloc.as_mut().unwrap();
+            for a in present {
+                let TranslateResult::Mapped { flags: f, .. } = mapper.translate(VirtAddr::new(a)) else { continue };
+                let Ok((frame, flush)) = mapper.unmap(page(a)) else { continue };
+                flush.flush();
+                let to = dest + (a - addr);
+                match unsafe { mapper.map_to(page(to), frame, f, frames) } {
+                    Ok(flush) => flush.flush(),
+                    Err(_) => frames.release(frame),
+                }
+            }
+        }
+        crate::smp::shootdown(p4.start_address().as_u64());
+        unmap_pages(addr + keep, end);
+        forget(&mut maps, addr, end);
+        let shared = map.shared.map(|(mem, base)| (mem, base + (addr - map.start) / 4096));
+        remember(&mut maps, Map { start: dest, end: dest + new_len, prot: map.prot, shared });
+        Ok(dest)
+    })();
+    process::with_current_mm(|mm| mm.maps = maps);
+    match result {
+        Ok(a) => a as i64,
+        Err(e) => -e,
     }
 }

@@ -611,6 +611,16 @@ fn sh_exit_status() {
 }
 
 #[test_case]
+fn sh_quoted_at_with_no_parameters_is_no_argument() {
+    // `cmd "$@"` with no parameters runs cmd with no arguments, not with one
+    // empty one (startweston's `weston "$@"` gave Weston an empty option).
+    assert_eq!(sh(r#"n() { echo $#; }; g() { n "$@"; }; g > /sh_at.txt; g a "b c" >> /sh_at.txt; g "" >> /sh_at.txt"#), 0);
+    assert_eq!(file("/sh_at.txt"), "0\n2\n1\n");
+    assert_eq!(sh(r#"g() { for a in x"$@"; do echo "[$a]"; done; }; g > /sh_at2.txt"#), 0);
+    assert_eq!(file("/sh_at2.txt"), "[x]\n", "with other text in the word it's still a field");
+}
+
+#[test_case]
 fn sh_and_or_lists() {
     assert_eq!(sh("true && exit 4"), 4);
     assert_eq!(sh("false || exit 5"), 5);
@@ -1801,7 +1811,7 @@ fn fastfetch_port_works() {
     let _ = filesystem::make_dir("/tmp");
     assert_eq!(sh("fastfetch --logo none > /tmp/ff 2>&1"), 0);
     let out = file("/tmp/ff");
-    for want in ["OS: PalladiumOS 0.7.6 x86_64", "Kernel: PalladiumOS 0.7.6", "Memory: ", "Disk (/): "] {
+    for want in ["OS: PalladiumOS 0.7.7 x86_64", "Kernel: PalladiumOS 0.7.7", "Memory: ", "Disk (/): "] {
         assert!(out.contains(want), "{:?} missing from:\n{}", want, out);
     }
     assert!(!out.contains("not implemented"), "{}", out);
@@ -2639,6 +2649,35 @@ fn evdev_and_memfd_seals_for_programs() {
     let status = sh("test_evdev > /tmp/evdev.out 2>&1");
     assert_eq!(status, 0, "{}", file("/tmp/evdev.out"));
     assert!(file("/tmp/evdev.out").contains("all checks passed"), "{}", file("/tmp/evdev.out"));
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn mremap_resizes_and_moves_mappings() {
+    // mremap: smaller, bigger in place, moved (with its pages), shared file
+    // mappings grown, MREMAP_FIXED, and musl's stack probing (test_mremap).
+    let Some(_) = c_program("test_mremap") else { return };
+    let _ = filesystem::make_dir("/tmp");
+    let status = sh("test_mremap > /tmp/mremap.out 2>&1");
+    assert_eq!(status, 0, "{}", file("/tmp/mremap.out"));
+    assert!(file("/tmp/mremap.out").contains("all checks passed"), "{}", file("/tmp/mremap.out"));
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn drm_kms_shows_dumb_buffers() {
+    // /dev/dri/card0: resources, dumb buffers, SETCRTC, page flips and
+    // their events, as libdrm and Weston use them (test_drm).
+    let Some(_) = c_program("test_drm") else { return };
+    if !palladiumos::drm::present() {
+        palladiumos::serial_print!("(skipped: no 32-bit screen) ");
+        return;
+    }
+    let _ = filesystem::make_dir("/tmp");
+    let status = sh("test_drm > /tmp/drm.out 2>&1");
+    assert_eq!(status, 0, "{}", file("/tmp/drm.out"));
+    assert!(file("/tmp/drm.out").contains("all checks passed"), "{}", file("/tmp/drm.out"));
+    assert!(!palladiumos::vga_buffer::is_graphics(), "the console has the screen back");
     assert!(only_kernel_left(), "{:?}", process::list());
 }
 

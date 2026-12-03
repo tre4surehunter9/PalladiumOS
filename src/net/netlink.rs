@@ -20,6 +20,9 @@ use crate::syscall::{EAGAIN, EINTR, EINVAL};
 
 pub const AF_NETLINK: u64 = 16;
 pub const NETLINK_ROUTE: u64 = 0;
+/// Device events (udev's monitor, libudev's): accepted, but nothing ever
+/// comes (every device is there from boot; none come and go).
+pub const NETLINK_KOBJECT_UEVENT: u64 = 15;
 const MSG_DONTWAIT: u64 = 0x40;
 
 const NLMSG_ERROR: u16 = 2;
@@ -48,6 +51,8 @@ pub struct NetlinkSocket {
     /// a process's first netlink socket. Replies carry it.
     pub port: u32,
     pub id: u64,
+    /// A NETLINK_KOBJECT_UEVENT socket (see above).
+    uevent: bool,
 }
 
 /// One network interface, as netlink describes it.
@@ -378,7 +383,13 @@ impl NetlinkSocket {
             nonblocking: AtomicBool::new(nonblocking),
             port: crate::process::current_tgid() as u32,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            uevent: false,
         }
+    }
+
+    /// A NETLINK_KOBJECT_UEVENT socket.
+    pub fn new_uevent(nonblocking: bool) -> NetlinkSocket {
+        NetlinkSocket { uevent: true, ..NetlinkSocket::new(nonblocking) }
     }
 
     pub fn set_nonblocking(&self, on: bool) {
@@ -393,6 +404,9 @@ impl NetlinkSocket {
     /// comes as one buffer of entries, then NLMSG_DONE in its own (as
     /// Linux sends them: programs may stop reading entries early).
     pub fn send(&self, data: &[u8]) -> Result<usize, i64> {
+        if self.uevent {
+            return Ok(data.len()); // (events to other listeners: none here)
+        }
         if data.len() < 16 {
             return Err(EINVAL);
         }

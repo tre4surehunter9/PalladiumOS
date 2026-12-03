@@ -485,10 +485,11 @@ pub fn mount_host() -> Option<alloc::string::String> {
     Some(tag)
 }
 
-/// /sys: what programs read there about the machine, in memory. So far
-/// the CPU cores (/sys/devices/system/cpu: cpu0, cpu1... and online,
-/// possible, present: "0-N"), as htop and libc's get_nprocs_conf count
-/// them.
+/// /sys: what programs read there about the machine, in memory: the CPU
+/// cores (/sys/devices/system/cpu: cpu0, cpu1... and online, possible,
+/// present: "0-N"), as htop and libc's get_nprocs_conf count them; the
+/// input devices and the DRM device (/sys/class, /sys/dev/char), as
+/// libudev finds them.
 pub fn mount_sys() {
     use crate::filesystem::{make_dir, write_file};
     let _ = make_dir("/sys");
@@ -512,7 +513,9 @@ pub fn mount_sys() {
             let _ = write_file(&path, "1\n");
             let _ = crate::filesystem::chmod(&path, 0o444);
         }
-    }
+    }    // The input devices and the screen, for libudev (see evdev.rs, drm.rs).
+    crate::evdev::populate_sysfs();
+    crate::drm::populate_sysfs();
 }
 
 /// Mount an in-memory filesystem at /dev/shm, open to everyone (sticky,

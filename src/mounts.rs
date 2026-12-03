@@ -48,6 +48,8 @@ pub enum Device {
     Mixer,
     /// /dev/input/eventN: an input device (evdev, see evdev.rs)
     Event(u8),
+    /// /dev/dri/card0: the screen through DRM/KMS (drm.rs)
+    Drm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

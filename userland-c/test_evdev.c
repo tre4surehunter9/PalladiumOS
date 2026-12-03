@@ -26,7 +26,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <limits.h>
+#include <linux/netlink.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <time.h>
@@ -155,6 +158,59 @@ static void pointers(void) {
     check(open("/dev/input/event9", O_RDONLY) < 0 && errno == ENOENT, "no event9");
 }
 
+
+/* What libudev does with /sys: resolve /sys/dev/char/MAJ:MIN, read the
+ * device's "subsystem" link (its last part) and its uevent. */
+static int sys_read(const char *path, char *buf, size_t size) {
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return 0;
+    size_t n = fread(buf, 1, size - 1, f);
+    buf[n] = 0;
+    fclose(f);
+    return 1;
+}
+
+static int subsystem_is(const char *dev, const char *want) {
+    char path[512], link[512];
+    snprintf(path, sizeof path, "%s/subsystem", dev);
+    ssize_t n = readlink(path, link, sizeof link - 1);
+    if (n <= 0)
+        return 0;
+    link[n] = 0;
+    const char *base = strrchr(link, '/');
+    char real[512];
+    return strcmp(base ? base + 1 : link, want) == 0 && realpath(path, real) && strcmp(real + strlen(real) - strlen(want), want) == 0;
+}
+
+static void sysfs(void) {
+    char real[PATH_MAX], buf[1024];
+    check(realpath("/sys/dev/char/13:64", real) && strcmp(real, "/sys/devices/virtual/input/input0/event0") == 0,
+          "/sys/dev/char/13:64 is event0's device");
+    check(subsystem_is(real, "input"), "its subsystem is input");
+    check(sys_read("/sys/dev/char/13:64/uevent", buf, sizeof buf) && strstr(buf, "MAJOR=13\n") && strstr(buf, "MINOR=64\n") &&
+              strstr(buf, "DEVNAME=input/event0\n"),
+          "its uevent: MAJOR, MINOR, DEVNAME");
+    check(sys_read("/sys/dev/char/13:64/dev", buf, sizeof buf) && strcmp(buf, "13:64\n") == 0, "its dev");
+    check(realpath("/sys/class/input/event0/device", real) && strcmp(real, "/sys/devices/virtual/input/input0") == 0,
+          "event0's parent is input0");
+    check(sys_read("/sys/class/input/input0/name", buf, sizeof buf) && strcmp(buf, "PalladiumOS Keyboard\n") == 0, "input0's name");
+    check(sys_read("/sys/class/input/input0/capabilities/ev", buf, sizeof buf) && strcmp(buf, "120013\n") == 0,
+          "input0's capabilities/ev");
+    check(sys_read("/sys/class/input/input0/capabilities/key", buf, sizeof buf) && strlen(buf) > 10, "capabilities/key");
+    check(sys_read("/sys/class/input/input0/uevent", buf, sizeof buf) && strstr(buf, "NAME=\"PalladiumOS Keyboard\"") && strstr(buf, "EV=120013"),
+          "input0's uevent");
+    check(sys_read("/sys/class/input/input0/id/bustype", buf, sizeof buf) && strcmp(buf, "0011\n") == 0, "id/bustype");
+
+    /* udev's monitor: a uevent netlink socket (nothing ever comes). */
+    int s = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
+    check(s >= 0, "a NETLINK_KOBJECT_UEVENT socket");
+    struct sockaddr_nl nl = {.nl_family = AF_NETLINK, .nl_groups = 1};
+    check(bind(s, (struct sockaddr *)&nl, sizeof nl) == 0, "bound to its group");
+    check(recv(s, buf, sizeof buf, 0) < 0 && errno == EAGAIN, "no events");
+    close(s);
+}
+
 static void proc_devices(void) {
     FILE *f = fopen("/proc/bus/input/devices", "r");
     check(f != NULL, "/proc/bus/input/devices");
@@ -220,6 +276,7 @@ int main(void) {
     keyboard();
     pointers();
     proc_devices();
+    sysfs();
     seals();
     if (failures) {
         printf("%d checks failed\n", failures);

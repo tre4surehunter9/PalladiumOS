@@ -131,6 +131,8 @@ enum Kind {
     Mixer,
     /// /dev/input/eventN: an input device's events (its own queue).
     Evdev(Arc<crate::evdev::Client>),
+    /// /dev/dri/card0: DRM/KMS (its events: page flips).
+    Drm(Arc<crate::drm::Client>),
 }
 
 struct EventFd {
@@ -217,6 +219,7 @@ fn handle(kind: Kind) -> Handle {
         Kind::Dsp(_) => "/dev/dsp".to_string(),
         Kind::Mixer => "/dev/mixer".to_string(),
         Kind::Evdev(c) => alloc::format!("/dev/input/event{}", c.device()),
+        Kind::Drm(_) => "/dev/dri/card0".to_string(),
     };
     Arc::new(OpenFile { label, desc: Mutex::new(Description { kind, offset: 0, nonblocking: false, dir_snapshot: None, async_io: false, async_owner: 0 }) })
 }
@@ -447,6 +450,10 @@ fn open_path(abs: &str, flags: u64, mode: u64) -> i64 {
                     Ok(c) => Kind::Evdev(c),
                     Err(e) => return -e,
                 },
+                Device::Drm => match crate::drm::open() {
+                    Ok(c) => Kind::Drm(c),
+                    Err(e) => return -e,
+                },
                 Device::Ptmx => match crate::pty::open_master(nonblocking) {
                     // (its /dev/pts/N entry, for fstat and ttyname)
                     Ok(end) => {
@@ -580,6 +587,12 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> i64 {
             return crate::sound::dsp_ioctl(request, arg);
         }
         Ok(h) if matches!(h.lock().kind, Kind::Mixer) => return crate::sound::mixer_ioctl(request, arg),
+        Ok(h) if matches!(h.lock().kind, Kind::Drm(_)) => {
+            let Kind::Drm(c) = &h.lock().kind else { unreachable!() };
+            let c = c.clone();
+            // (The description isn't held: a page flip waits for its frame.)
+            return crate::drm::ioctl(&c, request, arg).unwrap_or(-ENOTTY);
+        }
         Ok(h) if matches!(h.lock().kind, Kind::Evdev(_)) => {
             let Kind::Evdev(c) = &h.lock().kind else { unreachable!() };
             let c = c.clone();
@@ -1070,7 +1083,7 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> i64 {
                     Kind::PipeRead(_) => (O_RDONLY | nb) as i64,
                     Kind::Dir { .. } => O_RDONLY as i64,
                     Kind::Mouse => (O_RDWR | nb | if desc.async_io { O_ASYNC } else { 0 }) as i64,
-                    Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Fb | Kind::Dsp(_) | Kind::Mixer | Kind::Evdev(_) => (O_RDWR | nb) as i64,
+                    Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Fb | Kind::Dsp(_) | Kind::Mixer | Kind::Evdev(_) | Kind::Drm(_) => (O_RDWR | nb) as i64,
                 }
             }
             // Record locks: granted (see sys_flock). F_GETLK reports
@@ -1215,6 +1228,12 @@ pub fn sys_read(fd: u64, buf: &mut [u8]) -> i64 {
             let nonblocking = desc.nonblocking;
             drop(desc);
             crate::evdev::read(&c, buf, nonblocking)
+        }
+        Kind::Drm(c) => {
+            let c = c.clone();
+            let nonblocking = desc.nonblocking;
+            drop(desc);
+            crate::drm::read(&c, buf, nonblocking)
         }
     }
 }
@@ -1384,6 +1403,7 @@ pub fn write_handle(h: &Handle, bytes: &[u8]) -> i64 {
         }
         Kind::Mixer => -EINVAL,
         Kind::Evdev(_) => crate::evdev::write(bytes),
+        Kind::Drm(_) => -EINVAL,
     }
 }
 
@@ -1424,7 +1444,7 @@ pub fn sys_lseek(fd: u64, delta: u64, whence: u64) -> i64 {
         }
         Kind::Dir { .. } => -EINVAL,
         Kind::Null | Kind::Zero | Kind::Random => 0,
-        Kind::Console | Kind::PipeRead(_) | Kind::PipeWrite(_) | Kind::Socket(_) | Kind::Pty { .. } | Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer | Kind::Evdev(_) => -ESPIPE,
+        Kind::Console | Kind::PipeRead(_) | Kind::PipeWrite(_) | Kind::Socket(_) | Kind::Pty { .. } | Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer | Kind::Evdev(_) | Kind::Drm(_) => -ESPIPE,
         Kind::Fb => {
             let size = crate::vga_buffer::framebuffer().map_or(0, |f| f.1) as i64;
             let base = match whence {
@@ -1513,6 +1533,7 @@ fn rdev(dev: Device) -> u64 {
         Device::Dsp => (14, 3),
         Device::Mixer => (14, 0),
         Device::Event(n) => return crate::evdev::rdev(n as usize),
+        Device::Drm => return crate::drm::rdev(),
     };
     major << 8 | minor
 }
@@ -1527,6 +1548,11 @@ pub fn sys_fstat(fd: u64, out: &mut [u8]) -> i64 {
     match &desc.kind {
         Kind::Console | Kind::Null | Kind::Zero | Kind::Random | Kind::Fb | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer => {
             fill_stat(out, 0, 0, S_IFCHR | 0o666, 1, 0, 0);
+            0
+        }
+        Kind::Drm(_) => {
+            fill_stat(out, 0, 0, S_IFCHR | 0o666, 1, 0, 0);
+            out[40..48].copy_from_slice(&crate::drm::rdev().to_le_bytes()); // st_rdev
             0
         }
         Kind::Evdev(c) => {
@@ -2247,6 +2273,7 @@ pub fn poll_ready(fd: i32, events: i16) -> i16 {
         Kind::Mouse => (if crate::mouse::readable() { POLLIN } else { 0 }) | POLLOUT,
         Kind::Dsp(_) => if crate::sound::writable() { POLLOUT } else { 0 },
         Kind::Evdev(c) => (if crate::evdev::readable(c) { POLLIN } else { 0 }) | POLLOUT,
+        Kind::Drm(c) => (if crate::drm::readable(c) { POLLIN } else { 0 }) | POLLOUT,
         Kind::Epoll(list) => {
             // Readable when something it watches is ready (epolls inside
             // epolls aren't looked into).
@@ -2557,10 +2584,12 @@ pub fn sys_socket(domain: u64, ty: u64, protocol: u64) -> i64 {
             _ => Err(crate::syscall::EPROTONOSUPPORT),
         },
         crate::net::netlink::AF_NETLINK => {
-            if protocol != crate::net::netlink::NETLINK_ROUTE {
-                Err(crate::syscall::EPROTONOSUPPORT)
-            } else {
-                new_socket_fd(AnySock::Netlink(Arc::new(NetlinkSocket::new(nonblocking))), cloexec)
+            match protocol {
+                crate::net::netlink::NETLINK_ROUTE => new_socket_fd(AnySock::Netlink(Arc::new(NetlinkSocket::new(nonblocking))), cloexec),
+                crate::net::netlink::NETLINK_KOBJECT_UEVENT => {
+                    new_socket_fd(AnySock::Netlink(Arc::new(NetlinkSocket::new_uevent(nonblocking))), cloexec)
+                }
+                _ => Err(crate::syscall::EPROTONOSUPPORT),
             }
         }
         _ => Err(EAFNOSUPPORT), // no IPv6 yet
@@ -3576,6 +3605,11 @@ fn inotify_read(i: &Arc<Mutex<crate::inotify::Instance>>, nonblocking: bool, buf
 // ---------------------------------------------------------------- /dev/fb0
 
 /// The framebuffer of an fd that is /dev/fb0: (physical address, length).
+/// Is the fd /dev/dri/card0 (mmap of its dumb buffers)?
+pub fn fd_is_drm(fd: u64) -> bool {
+    get(fd).is_ok_and(|h| matches!(h.lock().kind, Kind::Drm(_)))
+}
+
 pub fn fd_framebuffer(fd: u64) -> Option<(u64, u64)> {
     let is_fb = get(fd).is_ok_and(|h| matches!(h.lock().kind, Kind::Fb));
     if !is_fb {
@@ -3740,7 +3774,7 @@ fn console_ioctl(request: u64, arg: u64) -> Option<i64> {
         KDGETMODE => put_int(crate::vga_buffer::is_graphics() as u32),
         KDGKBMODE => put_int(crate::tty::keyboard_mode() as u32),
         KDSKBMODE => match arg as u8 {
-            m @ (crate::tty::K_RAW | crate::tty::K_XLATE | crate::tty::K_MEDIUMRAW | crate::tty::K_UNICODE) if arg < 4 => {
+            m @ (crate::tty::K_RAW | crate::tty::K_XLATE | crate::tty::K_MEDIUMRAW | crate::tty::K_UNICODE | crate::tty::K_OFF) if arg < 5 => {
                 crate::tty::set_keyboard_mode(m);
                 0
             }

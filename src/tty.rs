@@ -65,11 +65,14 @@ pub fn set_mode(mode: Mode) {
 /// is dropped). Only in cooked mode with ISIG, and only when a user program
 /// has the keyboard; otherwise Ctrl-C is an ordinary key (byte 3).
 /// Keyboard modes (KDSKBMODE): K_XLATE is the normal, decoded one;
-/// K_RAW gives the scancodes, K_MEDIUMRAW Linux keycodes (an X server).
+/// K_RAW gives the scancodes, K_MEDIUMRAW Linux keycodes (an X server);
+/// K_OFF none at all (a Wayland compositor: it reads the keyboard through
+/// evdev, and the console mustn't see the keys too).
 pub const K_RAW: u8 = 0;
 pub const K_XLATE: u8 = 1;
 pub const K_MEDIUMRAW: u8 = 2;
 pub const K_UNICODE: u8 = 3;
+pub const K_OFF: u8 = 4;
 static KB_MODE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(K_XLATE);
 /// An 0xE0 prefix was the last scancode (medium raw mode).
 static E0_SEEN: AtomicBool = AtomicBool::new(false);
@@ -85,7 +88,7 @@ pub fn keyboard_mode() -> u8 {
 static KB_OWNER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 pub fn set_keyboard_mode(mode: u8) {
-    let raw = matches!(mode, K_RAW | K_MEDIUMRAW);
+    let raw = matches!(mode, K_RAW | K_MEDIUMRAW | K_OFF);
     KB_OWNER.store(if raw { crate::process::current_tgid() } else { 0 }, Ordering::SeqCst);
     KB_MODE.store(mode, Ordering::SeqCst);
     E0_SEEN.store(false, Ordering::SeqCst);
@@ -235,6 +238,9 @@ pub fn keymap_entry(table: u8, keycode: u8) -> u16 {
 }
 
 pub fn intercept_scancode(scancode: u8) -> bool {
+    if keyboard_mode() == K_OFF {
+        return true; // (nothing for the console: the program reads evdev)
+    }
     if raw_mode() {
         return false; // the program gets every key, Ctrl-C included
     }

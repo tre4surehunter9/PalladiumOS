@@ -231,6 +231,8 @@ pub fn init_default_files() {
     for (link, target) in [
         ("/lib/ld-musl-x86_64.so.1", "/usr/lib/libc.so"),
         ("/lib64/ld-linux-x86-64.so.2", "/usr/lib/ld-linux-x86-64.so.2"),
+        // Fontconfig's configuration (Weston's clients find fonts with it).
+        ("/etc/fonts", "/usr/etc/fonts"),
     ] {
         if mounts::lstat(link).is_err() {
             let _ = mounts::symlink(target, link);

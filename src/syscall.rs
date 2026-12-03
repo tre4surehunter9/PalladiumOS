@@ -669,7 +669,7 @@ extern "C" fn syscall_dispatch(frame: &mut SyscallFrame) {
         SYS_MMAP => crate::mmap::sys_mmap(a1, a2, a3, a4, a5, frame.r9),
         SYS_MUNMAP => crate::mmap::sys_munmap(a1, a2),
         SYS_MPROTECT => crate::mmap::sys_mprotect(a1, a2, a3),
-        SYS_MREMAP => crate::mmap::sys_mremap(a1, a2),
+        SYS_MREMAP => crate::mmap::sys_mremap(a1, a2, a3, a4, a5),
         SYS_MADVISE => 0,
         SYS_MSYNC => crate::mmap::sys_msync(a1, a2),
         SYS_SHMGET => crate::shm::sys_shmget(a1, a2, a3),

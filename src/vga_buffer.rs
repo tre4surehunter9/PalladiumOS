@@ -125,7 +125,7 @@ static mut GRID: Grid = [[ScreenChar { ascii_character: b' ', color_code: ColorC
 /// (a virtio GPU is only shown what it's told changed).
 static DIRTY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-fn mark_dirty() {
+pub fn mark_dirty() {
     DIRTY.store(true, core::sync::atomic::Ordering::Relaxed);
 }
 
@@ -631,6 +631,11 @@ static GRAPHICS_OWNER: core::sync::atomic::AtomicU64 = core::sync::atomic::Atomi
 
 pub fn is_graphics() -> bool {
     GRAPHICS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The process that has the screen in graphics mode (0: none).
+pub fn graphics_owner() -> u64 {
+    GRAPHICS_OWNER.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// KDSETMODE: graphics (a program draws) or text (the console redraws

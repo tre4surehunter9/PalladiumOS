@@ -42,6 +42,9 @@ const DEVICES: &[(&str, Device)] = &[
 const INPUT_DIR: Ino = 52;
 const MICE: Ino = 53;
 const EVENT_BASE: Ino = 54;
+/// /dev/dri, and /dev/dri/card0 in it (DRM, when there's a screen for it).
+const DRI_DIR: Ino = 60;
+const CARD0: Ino = 61;
 
 pub struct DevFs;
 
@@ -69,6 +72,9 @@ impl FileSystem for DevFs {
             ROOT if name == "pts" => Ok(PTS_DIR),
             ROOT if name == "shm" => Ok(SHM_DIR),
             ROOT if name == "input" => Ok(INPUT_DIR),
+            ROOT if name == "dri" && crate::drm::present() => Ok(DRI_DIR),
+            DRI_DIR if name == "card0" => Ok(CARD0),
+            DRI_DIR => Err(ENOENT),
             INPUT_DIR if name == "mice" => Ok(MICE),
             INPUT_DIR => {
                 let n: u8 = name.strip_prefix("event").and_then(|n| n.parse().ok()).ok_or(ENOENT)?;
@@ -88,8 +94,10 @@ impl FileSystem for DevFs {
             (FileType::Dir, 0o755, 0, 0)
         } else if ino == SHM_DIR {
             (FileType::Dir, 0o1777, 0, 0)
-        } else if ino == INPUT_DIR {
+        } else if ino == INPUT_DIR || ino == DRI_DIR {
             (FileType::Dir, 0o755, 0, 0)
+        } else if ino == CARD0 {
+            (FileType::CharDevice(Device::Drm), 0o666, 0, 0)
         } else if ino == MICE {
             (FileType::CharDevice(Device::Mouse), 0o660, 0, 0)
         } else if let Some(n) = event_number(ino) {
@@ -129,9 +137,13 @@ impl FileSystem for DevFs {
                 v.push(("pts".to_string(), PTS_DIR, FileType::Dir));
                 v.push(("shm".to_string(), SHM_DIR, FileType::Dir));
                 v.push(("input".to_string(), INPUT_DIR, FileType::Dir));
+                if crate::drm::present() {
+                    v.push(("dri".to_string(), DRI_DIR, FileType::Dir));
+                }
                 Ok(v)
             }
             SHM_DIR => Ok(Vec::new()),
+            DRI_DIR => Ok(alloc::vec![("card0".to_string(), CARD0, FileType::CharDevice(Device::Drm))]),
             INPUT_DIR => {
                 let mut v = alloc::vec![("mice".to_string(), MICE, FileType::CharDevice(Device::Mouse))];
                 for n in (0..crate::evdev::DEVICES).filter(|&n| crate::evdev::present(n)) {

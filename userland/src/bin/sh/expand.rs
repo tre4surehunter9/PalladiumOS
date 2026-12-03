@@ -44,6 +44,16 @@ impl Shell {
         let mut cur: Vec<Ch> = Vec::new();
         // Whether `cur` is a field even if empty ("" or '' makes one).
         let mut have = false;
+        // "$@" with no parameters is no field at all (not an empty one), when
+        // it's the whole word: `cmd "$@"` runs cmd with no arguments. (The
+        // double quotes around it leave an empty quoted part: not a field.)
+        let is_at = |p: &Part| matches!(p, Part::Param { name, quoted: true, .. } if name == "@");
+        if self.params.len() <= 1
+            && word.iter().any(is_at)
+            && word.iter().all(|p| is_at(p) || matches!(p, Part::Quoted(s) if s.is_empty()))
+        {
+            return Vec::new();
+        }
 
         for part in word {
             match part {
