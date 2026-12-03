@@ -110,6 +110,20 @@ pub fn read(pipe: &Arc<Pipe>, out: &mut [u8]) -> i64 {
     }
 }
 
+/// Wait (without reading) until there's data or no writer is left. Err:
+/// a signal came (EINTR).
+pub fn wait_readable(pipe: &Arc<Pipe>) -> Result<(), i64> {
+    loop {
+        if !pipe.buf.lock().is_empty() || pipe.writers.load(Ordering::SeqCst) == 0 {
+            return Ok(());
+        }
+        if process::signal_pending() {
+            return Err(EINTR);
+        }
+        process::block_on(pipe.key());
+    }
+}
+
 /// Write to a pipe: blocks while it's full.
 pub fn write(pipe: &Arc<Pipe>, data: &[u8]) -> i64 {
     let atomic = data.len() <= PIPE_BUF;

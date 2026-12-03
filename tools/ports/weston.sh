@@ -11,7 +11,12 @@
 #   mtdev, libevdev, libudev-zero (libudev from /sys, no udev daemon),
 #   libinput, seatd's libseat (its built-in seat: no seatd or logind),
 #   libdisplay-info, and for Weston's shell and clients: zlib, libpng,
-#   expat, FreeType, Fontconfig, cairo and the DejaVu fonts; Weston
+#   expat, FreeType, Fontconfig, cairo and the DejaVu fonts; Weston; and
+#   foot (a fast Wayland terminal, on fcft and tllist); and Xwayland (X
+#   programs as Weston's windows) with the X libraries it and Weston's X
+#   window manager use, shared: xorgproto, libXau, libXdmcp, xcb-proto,
+#   libxcb, xtrans, libX11, libXext, libXfixes, libXrender, libXcursor,
+#   libfontenc, libXfont2, libxkbfile, xkbcomp, libxcvt, libxshmfence, libmd
 #
 # Each is built for /usr and installed into target/ports/wayland/root
 # (DESTDIR: what the next ones build against), then onto the system disk.
@@ -235,11 +240,76 @@ if ! done_ fontconfig; then
     meson_port fontconfig -Ddoc=disabled -Dtests=disabled -Dtools=disabled -Dcache-build=disabled -Dnls=disabled \
         --sysconfdir=/etc --localstatedir=/var
 fi
+# ---- X, for Xwayland and Weston's X window manager: the X libraries as
+# shared libraries (TinyX's are static), xkbcomp (Xwayland runs it for its
+# keymaps), and Xwayland 24.1.6. (The X programs already on the system disk
+# are X clients: they talk to Xwayland as to TinyX.)
+x_lib() { # x_lib NAME URL SHA256 [configure options]
+    name=$1 url=$2 sum=$3
+    shift 3
+    if ! done_ "$name"; then
+        fetch "$name" "$url" "$sum"
+        autotools_port "$name" "$@"
+    fi
+}
+x_lib xorgproto-2026.1 https://www.x.org/releases/individual/proto/xorgproto-2026.1.tar.xz \
+    f9bfe4a9ed8c8ab9d2a3b0d49797f046052dadd06b7a8b45dbffaffb137e8290 --without-xmlto --without-fop
+x_lib libXau-1.0.12 https://www.x.org/releases/individual/lib/libXau-1.0.12.tar.xz \
+    74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb
+x_lib libXdmcp-1.1.5 https://www.x.org/releases/individual/lib/libXdmcp-1.1.5.tar.xz \
+    d8a5222828c3adab70adf69a5583f1d32eb5ece04304f7f8392b6a353aa2228c --disable-docs
+# xcb-proto: XML and the Python that turns it into libxcb's C (pkg-config
+# gives the build its place in the staging root).
+x_lib xcb-proto-1.17.0 https://www.x.org/releases/individual/proto/xcb-proto-1.17.0.tar.xz \
+    2c1bacd2110f4799f74de6ebb714b94cf6f80fb112316b1219480fd22562148c PYTHON=python3
+x_lib libxcb-1.17.0 https://www.x.org/releases/individual/lib/libxcb-1.17.0.tar.xz \
+    599ebf9996710fea71622e6e184f3a8ad5b43d0e5fa8c4e407123c88a59a6d55 PYTHON=python3 --disable-devel-docs
+x_lib xtrans-1.5.2 https://www.x.org/releases/individual/lib/xtrans-1.5.2.tar.xz \
+    5c5cbfe34764a9131d048f03c31c19e57fb4c682d67713eab6a65541b4dff86c --disable-docs
+x_lib libX11-1.8.14 https://www.x.org/releases/individual/lib/libX11-1.8.14.tar.xz \
+    bbc78c46217174655c2b32b138ad119f3ac15f50808b4d0b3a2677a4b1afc950 CC_FOR_BUILD=gcc --disable-xf86bigfont \
+    --disable-specs --without-xmlto
+x_lib libXext-1.3.7 https://www.x.org/releases/individual/lib/libXext-1.3.7.tar.xz \
+    6c643c7035cdacf67afd68f25d01b90ef889d546c9fcd7c0adf7c2cf91e3a32d --disable-specs --without-xmlto
+x_lib libXfixes-6.0.2 https://www.x.org/releases/individual/lib/libXfixes-6.0.2.tar.xz \
+    39f115d72d9c5f8111e4684164d3d68cc1fd21f9b27ff2401b08fddfc0f409ba
+x_lib libXrender-0.9.13 https://www.x.org/releases/individual/lib/libXrender-0.9.13.tar.xz \
+    3fe88c609df6782e1e7af2e4de36b2563d70cd70ff7dcb1cda561ad64912bb64
+x_lib libXcursor-1.2.3 https://www.x.org/releases/individual/lib/libXcursor-1.2.3.tar.xz \
+    fde9402dd4cfe79da71e2d96bb980afc5e6ff4f8a7d74c159e1966afb2b2c2c0
+x_lib libfontenc-1.1.8 https://www.x.org/releases/individual/lib/libfontenc-1.1.8.tar.xz \
+    7b02c3d405236e0d86806b1de9d6868fe60c313628b38350b032914aa4fd14c6
+x_lib libXfont2-2.0.7 https://www.x.org/releases/individual/lib/libXfont2-2.0.7.tar.xz \
+    8b7b82fdeba48769b69433e8e3fbb984a5f6bf368b0d5f47abeec49de3e58efb --disable-devel-docs --without-bzip2
+x_lib libxkbfile-1.1.3 https://www.x.org/releases/individual/lib/libxkbfile-1.1.3.tar.xz \
+    a9b63eea997abb9ee6a8b4fbb515831c841f471af845a09de443b28003874bec
+x_lib xkbcomp-1.4.7 https://www.x.org/releases/individual/app/xkbcomp-1.4.7.tar.xz \
+    0a288114e5f44e31987042c79aecff1ffad53a8154b8ec971c24a69a80f81f77 --with-xkb-config-root=/usr/share/X11/xkb
+x_lib libxshmfence-1.3.3 https://www.x.org/releases/individual/lib/libxshmfence-1.3.3.tar.xz \
+    d4a4df096aba96fea02c029ee3a44e11a47eb7f7213c1a729be83e85ec3fde10
+# libmd 1.1.0: SHA-1 for the X server (musl has none).
+x_lib libmd-1.1.0 https://libbsd.freedesktop.org/releases/libmd-1.1.0.tar.xz \
+    1bd6aa42275313af3141c7cf2e5b964e8b1fd488025caf2f971f43b00776b332
+if ! done_ libxcvt; then
+    fetch libxcvt-0.1.3 https://www.x.org/releases/individual/lib/libxcvt-0.1.3.tar.xz \
+        a929998a8767de7dfa36d6da4751cdbeef34ed630714f2f4a767b351f2442e01
+    meson_port libxcvt
+fi
+if ! done_ xwayland; then
+    fetch xwayland-24.1.6 https://www.x.org/releases/individual/xserver/xwayland-24.1.6.tar.xz \
+        737e612ca36bbdf415a911644eb7592cf9389846847b47fa46dc705bd754d2d7
+    meson_port xwayland -Dglamor=false -Dsecure-rpc=false -Dsha1=libmd -Ddri3=false -Dglx=false -Dxwayland_ei=false -Dxvfb=false \
+        -Dlibdecor=false -Ddocs=false -Ddevel-docs=false -Ddtrace=false -Dxselinux=false -Dxdmcp=false \
+        -Dxkb_dir=/usr/share/X11/xkb -Dxkb_output_dir=/tmp -Dxkb_bin_dir=/usr/bin \
+        -Ddefault_font_path=/usr/share/fonts/X11/misc,/usr/share/fonts/X11/75dpi,built-ins
+fi
+
 if ! done_ cairo; then
     fetch cairo-1.18.2 https://cairographics.org/releases/cairo-1.18.2.tar.xz \
         a62b9bb42425e844cc3d6ddde043ff39dbabedd1542eba57a2eb79f85889d45a
+    # (With XCB: Weston's X window manager draws X windows' frames with it.)
     meson_port cairo -Dfontconfig=enabled -Dfreetype=enabled -Dpng=enabled -Dzlib=enabled -Dxlib=disabled \
-        -Dxcb=disabled -Dglib=disabled -Dspectre=disabled -Dsymbol-lookup=disabled -Dtests=disabled -Dgtk_doc=false \
+        -Dxcb=enabled -Dglib=disabled -Dspectre=disabled -Dsymbol-lookup=disabled -Dtests=disabled -Dgtk_doc=false \
         -Dgtk2-utils=disabled -Ddwrite=disabled -Dquartz=disabled -Dtee=disabled -Dxlib-xcb=disabled
 fi
 if ! done_ dejavu; then
@@ -260,18 +330,41 @@ if ! done_ weston; then
         a8150505b126a59df781fe8c30c8e6f87da7013e179039eb844a5bbbcc7c79b3
     # (Demo clients whose libraries are missing are left out: weston-editor.)
     python3 -I "$ROOT/tools/ports/weston/demo-clients-optional.py" || exit 1
+    # (The pointer on the cursor plane with pixman too: the hardware cursor.)
+    python3 -I "$ROOT/tools/ports/weston/pixman-cursor.py" || exit 1
     meson_port weston -Dbackend-drm=true -Dbackend-headless=true -Dbackend-wayland=false -Dbackend-x11=false \
         -Dbackend-rdp=false -Dbackend-vnc=false -Dbackend-pipewire=false -Dbackend-drm-screencast-vaapi=false \
-        -Dbackend-default=drm -Drenderer-gl=false -Dxwayland=false -Dsystemd=false -Dremoting=false -Dpipewire=false \
+        -Dbackend-default=drm -Drenderer-gl=false -Dxwayland=true -Dxwayland-path=/usr/bin/Xwayland -Dsystemd=false -Dremoting=false -Dpipewire=false \
         -Dshell-desktop=true -Dshell-ivi=false -Dshell-kiosk=true -Dcolor-management-lcms=false -Dimage-jpeg=false \
         -Dimage-webp=false -Ddemo-clients=true -Dsimple-clients=shm -Dtools=terminal,debug,info -Dtests=false -Ddoc=false \
         -Dresize-pool=true -Dwcap-decode=false -Dscreenshare=false -Dshell-fullscreen=false
 fi
 
+# ---- foot 1.18.1, a fast Wayland terminal (Codeberg's tarballs of the
+# tags), on tllist 1.1.0 (a header) and fcft 3.1.8 (fonts, with FreeType and
+# Fontconfig). Its TERM: xterm-256color (whose terminfo is on the system
+# disk; foot's own needs the build machine's tic).
+if ! done_ tllist; then
+    fetch tllist https://codeberg.org/dnkl/tllist/archive/1.1.0.tar.gz \
+        0e7b7094a02550dd80b7243bcffc3671550b0f1d8ba625e4dff52517827d5d23
+    meson_port tllist
+fi
+if ! done_ fcft; then
+    fetch fcft https://codeberg.org/dnkl/fcft/archive/3.1.8.tar.gz \
+        7000c018597e5a0a9435d924320e63f1c45654fa83bf3ffe150b174131158dbc
+    meson_port fcft -Dwerror=false -Ddocs=disabled -Dgrapheme-shaping=disabled -Drun-shaping=disabled -Dtest-text-shaping=false
+fi
+if ! done_ foot; then
+    fetch foot https://codeberg.org/dnkl/foot/archive/1.18.1.tar.gz \
+        f1438298117b1346405f175e8a052ba9828a610e061971cc8dde9153939344c5
+    meson_port foot -Dwerror=false -Ddocs=disabled -Dthemes=false -Dgrapheme-clustering=disabled -Dterminfo=disabled \
+        -Ddefault-terminfo=xterm-256color -Dtests=false
+fi
+
 # ---- Onto the system disk: the libraries, programs and data.
 mkdir -p "$SYSROOT/lib" "$SYSROOT/bin" "$SYSROOT/share" "$SYSROOT/libexec"
 cp -a "$R"/usr/lib/*.so* "$SYSROOT/lib/"
-for d in weston libweston-14 libinput udev; do
+for d in weston libweston-14 libinput udev xorg; do
     [ -d "$R/usr/lib/$d" ] && rm -rf "$SYSROOT/lib/$d" && cp -a "$R/usr/lib/$d" "$SYSROOT/lib/"
 done
 for f in "$R"/usr/bin/*; do
@@ -291,12 +384,15 @@ if [ -d "$R/etc/fonts" ]; then
         [ -L "$l" ] && ln -sfn "/usr/share/fontconfig/conf.avail/$(basename "$(readlink "$l")")" "$l"
     done
 fi
-for d in X11/xkb libinput weston wayland fonts/dejavu fontconfig; do
+for d in X11/xkb libinput weston wayland fonts/dejavu fontconfig foot; do
     if [ -d "$R/usr/share/$d" ]; then
         mkdir -p "$SYSROOT/share/$(dirname "$d")"
         rm -rf "$SYSROOT/share/$d" && cp -a "$R/usr/share/$d" "$SYSROOT/share/$d"
     fi
 done
 install -m 755 "$ROOT/tools/ports/weston/startweston" "$SYSROOT/bin/startweston"
+# seatd-launch starts seatd (as root) and then the program as you: setuid
+# root, so Weston runs without root (startweston uses it).
+chmod 4755 "$SYSROOT/bin/seatd-launch"
 strip --strip-unneeded "$SYSROOT"/lib/lib*.so.* "$SYSROOT/bin/weston" 2>/dev/null || true
 echo "Weston and the Wayland libraries installed in $SYSROOT (/usr): weston, weston-terminal, weston-simple-shm..."

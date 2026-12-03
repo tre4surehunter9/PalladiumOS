@@ -1040,7 +1040,9 @@ impl FileSystem for Ext2 {
         if name.len() > 255 {
             return Err(ENAMETOOLONG);
         }
-        if !matches!(kind, FileType::File | FileType::Dir) {
+        // (Sockets too: a Unix socket's name, as bind makes them: seatd's in
+        // /run.)
+        if !matches!(kind, FileType::File | FileType::Dir | FileType::Socket) {
             return Err(EINVAL);
         }
         let mut parent = self.inode(dir)?;

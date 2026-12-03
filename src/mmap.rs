@@ -124,6 +124,9 @@ impl SharedMem {
         }
         let m = Arc::new(SharedMem { pages: Mutex::new(BTreeMap::new()), file: Some((mount, ino)) });
         files.push(((mount, ino), Arc::downgrade(&m)));
+        // A mapping keeps its file as an open file does (deleted, it lives
+        // on until the mapping goes: a memfd mapped and its fd closed).
+        crate::mounts::with_fs(mount, |fs| fs.open_inode(ino));
         m
     }
 
@@ -167,6 +170,9 @@ impl SharedMem {
 impl Drop for SharedMem {
     fn drop(&mut self) {
         self.write_back();
+        if let Some((mount, ino)) = self.file {
+            crate::mounts::with_fs(mount, |fs| fs.close_inode(ino));
+        }
         let pages = core::mem::take(&mut *self.pages.lock());
         match FRAME_ALLOCATOR.try_lock() {
             Some(mut alloc) => {

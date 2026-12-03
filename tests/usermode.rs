@@ -739,7 +739,8 @@ fn sh_syntax_errors() {
 
 #[test_case]
 fn sh_does_not_leak() {
-    assert_eq!(sh("true"), 0);
+    // (Once first: /leak.txt then exists, and holds its page throughout.)
+    assert_eq!(sh("x=1; echo $x > /leak.txt; test_proc exit 0; true && false || true"), 0);
     let before = frames_in_use();
     for _ in 0..5 {
         assert_eq!(sh("x=1; echo $x > /leak.txt; test_proc exit 0; true && false || true"), 0);
@@ -1811,7 +1812,7 @@ fn fastfetch_port_works() {
     let _ = filesystem::make_dir("/tmp");
     assert_eq!(sh("fastfetch --logo none > /tmp/ff 2>&1"), 0);
     let out = file("/tmp/ff");
-    for want in ["OS: PalladiumOS 0.7.7 x86_64", "Kernel: PalladiumOS 0.7.7", "Memory: ", "Disk (/): "] {
+    for want in ["OS: PalladiumOS 0.7.8 x86_64", "Kernel: PalladiumOS 0.7.8", "Memory: ", "Disk (/): "] {
         assert!(out.contains(want), "{:?} missing from:\n{}", want, out);
     }
     assert!(!out.contains("not implemented"), "{}", out);
@@ -2015,6 +2016,10 @@ fn fork_is_copy_on_write() {
 fn posix_threads_work() {
     let Some(_) = c_program("test_threads") else { return };
     let _ = filesystem::make_dir("/tmp");
+    // (Its output files are counted only while it runs: none before, gone
+    // after. In-memory files are pages too.)
+    let _ = filesystem::remove("/tmp/thr.out");
+    let _ = filesystem::remove("/tmp/thr2.out");
     let before = frames_in_use();
     let status = sh("test_threads > /tmp/thr.out 2>&1");
     assert_eq!(status, 0, "{}", file("/tmp/thr.out"));
@@ -2023,6 +2028,8 @@ fn posix_threads_work() {
     assert_eq!(sh("test_threads main-exits > /tmp/thr2.out 2>&1"), 0, "{}", file("/tmp/thr2.out"));
     assert_eq!(file("/tmp/thr2.out"), "the other thread finished\n");
     assert!(only_kernel_left(), "{:?}", process::list());
+    let _ = filesystem::remove("/tmp/thr.out");
+    let _ = filesystem::remove("/tmp/thr2.out");
     assert_eq!(frames_in_use(), before, "threads' stacks and memory were freed");
 }
 
@@ -2030,13 +2037,15 @@ fn posix_threads_work() {
 fn epoll_eventfd_and_big_programs() {
     let Some(_) = c_program("test_events") else { return };
     let _ = filesystem::make_dir("/tmp");
+    let _ = filesystem::remove("/tmp/ev.out"); // (counted only while it runs)
     let before = frames_in_use();
-    // (The 34 MiB program goes on the scratch disk: memory filesystems
-    // limit files to 4 MiB.)
+    // (The 34 MiB program goes on the scratch disk, not in memory.)
     let status = sh("test_events /alpine > /tmp/ev.out 2>&1");
     assert_eq!(status, 0, "{}", file("/tmp/ev.out"));
     assert!(file("/tmp/ev.out").contains("all checks passed"));
     assert!(only_kernel_left(), "{:?}", process::list());
+    // (Its output's page goes with it: in-memory files are pages too.)
+    let _ = filesystem::remove("/tmp/ev.out");
     assert_eq!(frames_in_use(), before, "the big program's memory was freed");
 }
 
@@ -2163,7 +2172,9 @@ fn the_clock_is_finer_than_a_tick() {
     // two at once: with a 10 ms clock, the second kept getting the first's
     // name and failed).
     let _ = filesystem::make_dir("/tmp");
-    assert_eq!(sh("for i in 1 2 3 4 5; do mktemp /tmp/clk.XXXXXX > /dev/null || exit 1; done; ls /tmp | grep -c clk > /tmp/clk"), 0);
+    // (Counting clk.* only: /tmp/clk, grep's output, may be made while ls
+    // still lists /tmp.)
+    assert_eq!(sh("for i in 1 2 3 4 5; do mktemp /tmp/clk.XXXXXX > /dev/null || exit 1; done; ls /tmp | grep -c '^clk[.]' > /tmp/clk"), 0);
     assert_eq!(file("/tmp/clk").trim(), "5");
     assert_eq!(sh("rm /tmp/clk.*"), 0);
 }
@@ -2653,6 +2664,47 @@ fn evdev_and_memfd_seals_for_programs() {
 }
 
 #[test_case]
+fn weston_runs_and_shows_a_client() {
+    // Weston (tools/ports/weston.sh) on /dev/dri/card0 with libinput, and
+    // a Wayland client (weston-simple-shm) drawing through it: frames are
+    // flipped, the input devices found, an X program answered by Xwayland,
+    // and the console gets the screen back when Weston exits.
+    if palladiumos::mounts::resolve("/usr/bin/weston").is_err() || !palladiumos::drm::present() {
+        palladiumos::serial_print!("(skipped: Weston not built, or no screen) ");
+        return;
+    }
+    let _ = filesystem::make_dir("/tmp");
+    let before = palladiumos::drm::frames();
+    let script = "mkdir -p /tmp/wrt && chmod 700 /tmp/wrt; XDG_RUNTIME_DIR=/tmp/wrt; export XDG_RUNTIME_DIR; \
+        weston --backend=drm --shell=kiosk --xwayland --log=/tmp/wtest.log > /tmp/wtest.out 2>&1 & \
+        n=0; while [ ! -e /tmp/wrt/wayland-1 ] && [ $n -lt 180 ]; do sleep 1; n=$((n+1)); done; \
+        DISPLAY=:0 xdpyinfo > /tmp/xdpy.out 2>&1; \
+        WAYLAND_DISPLAY=wayland-1 weston-simple-shm > /tmp/wshm.out 2>&1 & \
+        sleep 6; pkill weston-simple-shm; sleep 1; pkill weston; \
+        n=0; while pgrep weston > /dev/null && [ $n -lt 30 ]; do sleep 1; n=$((n+1)); done; true";
+    assert_eq!(sh(script), 0);
+    let log = filesystem::read_file("/tmp/wtest.log").unwrap_or_default();
+    let shown = palladiumos::drm::frames().wrapping_sub(before);
+    assert!(shown >= 10, "only {} frames flipped; weston's log:\n{}\nclient:\n{}", shown, log, file("/tmp/wshm.out"));
+    // (A pointer: the tablet, or a mouse, whichever this machine has.)
+    for want in ["Using Pixman renderer", "PalladiumOS Keyboard: device is a keyboard", ": device is a pointer",
+        "Output 'Virtual-1' enabled", "kiosk-shell.so"] {
+        assert!(log.contains(want), "{:?} missing from weston's log:\n{}", want, log);
+    }
+    assert!(!log.contains("fatal"), "{}", log);
+    let xdpy = filesystem::read_file("/tmp/xdpy.out").unwrap_or_default();
+    if palladiumos::mounts::resolve("/usr/bin/Xwayland").is_ok() && palladiumos::mounts::resolve("/usr/bin/xdpyinfo").is_ok() {
+        assert!(xdpy.contains("name of display:    :0") && xdpy.contains("The X.Org Foundation"), "Xwayland: {}\n{}", xdpy, log);
+    }
+    assert!(!palladiumos::drm::showing(), "Weston gone: nothing shown by DRM");
+    assert!(!palladiumos::vga_buffer::is_graphics(), "the console has the screen back");
+    // (seatd gives the console K_UNICODE back, as on Linux: decoded keys.)
+    let kb = palladiumos::tty::keyboard_mode();
+    assert!(kb == palladiumos::tty::K_XLATE || kb == palladiumos::tty::K_UNICODE, "and the keyboard (mode {})", kb);
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
 fn mremap_resizes_and_moves_mappings() {
     // mremap: smaller, bigger in place, moved (with its pages), shared file
     // mappings grown, MREMAP_FIXED, and musl's stack probing (test_mremap).
@@ -2711,11 +2763,13 @@ fn sysv_shared_memory_works() {
 fn shared_memory_works() {
     let Some(_) = c_program("test_shm") else { return };
     let _ = filesystem::make_dir("/tmp");
+    let _ = filesystem::remove("/tmp/shm.out"); // (counted only while it runs)
     let before = frames_in_use();
     let status = sh("test_shm > /tmp/shm.out 2>&1");
     assert_eq!(status, 0, "{}", file("/tmp/shm.out"));
     assert!(file("/tmp/shm.out").contains("all checks passed"));
     assert!(only_kernel_left(), "{:?}", process::list());
+    let _ = filesystem::remove("/tmp/shm.out"); // (its page too)
     assert_eq!(frames_in_use(), before, "shared memory was freed");
 }
 

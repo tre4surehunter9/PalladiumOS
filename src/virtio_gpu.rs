@@ -17,12 +17,18 @@
 //! shown and moved through the cursor queue, for X through two /dev/fb0
 //! ioctls (cursor_image, cursor_move).
 //!
+//! DRM (drm.rs) can show its own framebuffers here without copying them:
+//! each becomes a resource of its own (its memory attached), and a page
+//! flip points the scanout at it (`show_resource`); the console's resource
+//! comes back with `show_console`. Meanwhile the timer leaves the screen
+//! alone.
+//!
 //! The firmware and the bootloader meanwhile use the card's VGA mode (with
 //! virtio-vga), so BIOS and UEFI booting show the boot as before until this
 //! takes over.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
 
 use crate::virtio::{self, Device, Queue};
@@ -30,10 +36,12 @@ use crate::virtio::{self, Device, Queue};
 // Commands and answers.
 const GET_DISPLAY_INFO: u32 = 0x0100;
 const RESOURCE_CREATE_2D: u32 = 0x0101;
+const RESOURCE_UNREF: u32 = 0x0102;
 const SET_SCANOUT: u32 = 0x0103;
 const RESOURCE_FLUSH: u32 = 0x0104;
 const TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const RESOURCE_DETACH_BACKING: u32 = 0x0107;
 const GET_EDID: u32 = 0x010A;
 const RESP_OK_EDID: u32 = 0x1104;
 /// VIRTIO_GPU_F_EDID: the device describes its screen as a monitor would
@@ -81,6 +89,10 @@ unsafe impl Send for Cursor {}
 
 static GPU: Mutex<Option<Gpu>> = Mutex::new(None);
 static LAST_FLUSH: AtomicU64 = AtomicU64::new(0);
+/// DRM's resources (numbered from here), and the one on the screen (0: the
+/// console's).
+static NEXT_RESOURCE: AtomicU32 = AtomicU32::new(16);
+static SHOWN: AtomicU32 = AtomicU32::new(0);
 
 /// struct virtio_gpu_ctrl_hdr: type, flags, fence id, context, ring (24 bytes).
 fn header(kind: u32) -> Vec<u8> {
@@ -106,20 +118,25 @@ impl Gpu {
     /// Copy rectangle (x, y, w, h) of the framebuffer to the device and
     /// show it.
     fn flush(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        self.flush_resource(SCREEN, x, y, w, h);
+    }
+
+    /// The same for any resource of the screen's width.
+    fn flush_resource(&mut self, resource: u32, x: u32, y: u32, w: u32, h: u32) {
         let mut t = header(TRANSFER_TO_HOST_2D);
         for v in [x, y, w, h] {
             push32(&mut t, v);
         }
         // (offset into the backing of the rectangle's start)
         t.extend_from_slice(&((y as u64 * self.width as u64 + x as u64) * 4).to_le_bytes());
-        push32(&mut t, SCREEN);
+        push32(&mut t, resource);
         push32(&mut t, 0);
         self.command(&t);
         let mut f = header(RESOURCE_FLUSH);
         for v in [x, y, w, h] {
             push32(&mut f, v);
         }
-        push32(&mut f, SCREEN);
+        push32(&mut f, resource);
         push32(&mut f, 0);
         self.command(&f);
     }
@@ -247,6 +264,9 @@ pub fn tick() {
     if now.saturating_sub(LAST_FLUSH.load(Ordering::Relaxed)) < FLUSH_TICKS {
         return;
     }
+    if SHOWN.load(Ordering::Relaxed) != 0 {
+        return; // (DRM shows its own resource, and flushes it itself)
+    }
     let Some(mut guard) = GPU.try_lock() else { return };
     let Some(gpu) = guard.as_mut() else { return };
     let changed = crate::vga_buffer::take_dirty() || crate::vga_buffer::is_graphics();
@@ -265,6 +285,88 @@ fn cursor_command(kind: u32, x: i32, y: i32, resource: u32, hot: (u32, u32)) -> 
         push32(&mut c, v);
     }
     c
+}
+
+// ---- DRM's framebuffers, shown without copying ----
+
+/// The screen's size, if it's on a virtio GPU.
+pub fn screen_size() -> Option<(u32, u32)> {
+    GPU.lock().as_ref().map(|g| (g.width, g.height))
+}
+
+/// A new resource of `width` x `height` (B G R x, 4 bytes a pixel, lines
+/// packed) on the contiguous memory at `phys`. Its number, or None.
+pub fn create_resource(phys: u64, len: usize, width: u32, height: u32) -> Option<u32> {
+    let mut guard = GPU.lock();
+    let gpu = guard.as_mut()?;
+    let id = NEXT_RESOURCE.fetch_add(1, Ordering::Relaxed);
+    let mut create = header(RESOURCE_CREATE_2D);
+    for v in [id, FORMAT_B8G8R8X8, width, height] {
+        push32(&mut create, v);
+    }
+    let mut attach = header(RESOURCE_ATTACH_BACKING);
+    push32(&mut attach, id);
+    push32(&mut attach, 1);
+    attach.extend_from_slice(&phys.to_le_bytes());
+    push32(&mut attach, len as u32);
+    push32(&mut attach, 0);
+    (gpu.command(&create) && gpu.command(&attach)).then_some(id)
+}
+
+/// Forget a resource (its memory stays the caller's).
+pub fn destroy_resource(id: u32) {
+    if SHOWN.load(Ordering::SeqCst) == id {
+        show_console();
+    }
+    let mut guard = GPU.lock();
+    let Some(gpu) = guard.as_mut() else { return };
+    for kind in [RESOURCE_DETACH_BACKING, RESOURCE_UNREF] {
+        let mut c = header(kind);
+        push32(&mut c, id);
+        push32(&mut c, 0);
+        gpu.command(&c);
+    }
+}
+
+/// Put resource `id` on the screen (the scanout points at it), and have
+/// the device take its contents.
+pub fn show_resource(id: u32) -> bool {
+    let mut guard = GPU.lock();
+    let Some(gpu) = guard.as_mut() else { return false };
+    let (w, h) = (gpu.width, gpu.height);
+    if SHOWN.load(Ordering::SeqCst) != id {
+        let mut scanout = header(SET_SCANOUT);
+        for v in [0, 0, w, h, 0, id] {
+            push32(&mut scanout, v);
+        }
+        if !gpu.command(&scanout) {
+            return false;
+        }
+        SHOWN.store(id, Ordering::SeqCst);
+    }
+    gpu.flush_resource(id, 0, 0, w, h);
+    true
+}
+
+/// The console's resource on the screen again (after DRM's).
+pub fn show_console() {
+    let mut guard = GPU.lock();
+    let Some(gpu) = guard.as_mut() else { return };
+    if SHOWN.swap(0, Ordering::SeqCst) == 0 {
+        return;
+    }
+    let (w, h) = (gpu.width, gpu.height);
+    let mut scanout = header(SET_SCANOUT);
+    for v in [0, 0, w, h, 0, SCREEN] {
+        push32(&mut scanout, v);
+    }
+    gpu.command(&scanout);
+    gpu.flush(0, 0, w, h);
+}
+
+/// Is there a hardware cursor (the device's cursor queue)?
+pub fn has_cursor() -> bool {
+    GPU.lock().as_ref().is_some_and(|g| g.cursor.is_some())
 }
 
 /// A new pointer image (64 x 64 ARGB words, `argb` as bytes) with its hot

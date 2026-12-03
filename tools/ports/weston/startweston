@@ -4,6 +4,9 @@
 # (XDG_RUNTIME_DIR: its socket, wayland-1, goes there); programs it starts
 # (weston-terminal, from the panel's button) find it on their own. From
 # another terminal: WAYLAND_DISPLAY=wayland-1 and the same XDG_RUNTIME_DIR.
+# Not as root, seatd-launch opens the screen and input devices for it
+# (seatd, as root, hands them over) and Weston runs as you. X programs run
+# in it too (Xwayland, started when the first one connects: DISPLAY=:0).
 #   startweston                  the desktop shell (a panel, a background)
 #   startweston --shell=kiosk    one program at a time, full screen
 if [ -z "$XDG_RUNTIME_DIR" ]; then
@@ -11,4 +14,8 @@ if [ -z "$XDG_RUNTIME_DIR" ]; then
     export XDG_RUNTIME_DIR
 fi
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-weston "$@"
+if [ "$(id -u)" = 0 ]; then
+    weston --xwayland "$@"
+else
+    seatd-launch -- weston --xwayland "$@"
+fi

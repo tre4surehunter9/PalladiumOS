@@ -29,6 +29,10 @@ fn main(boot_info: &'static mut BootInfo) -> ! {
     let mut mapper = unsafe { memory::init(phys_mem_offset) };
     let mut frame_allocator = unsafe { BootInfoFrameAllocator::init(&boot_info.memory_regions) };
     allocator::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
+    // (In-memory files keep their bytes in pages from it, reached through
+    // the physical memory mapping.)
+    memory::PHYS_MEM_OFFSET.store(phys_mem_offset.as_u64(), core::sync::atomic::Ordering::Relaxed);
+    *memory::FRAME_ALLOCATOR.lock() = Some(frame_allocator);
 
     test_main();
     palladiumos::hlt_loop();

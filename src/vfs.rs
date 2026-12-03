@@ -31,7 +31,9 @@ use crate::syscall::*;
 pub const MAX_FDS: usize = 1024;
 /// Largest file a program may create in an in-memory filesystem (/tmp),
 /// which lives in the kernel heap. (Big enough for a compiled tcc.)
-pub const MAX_FILE_SIZE: usize = 4 * 1024 * 1024;
+/// The largest file in an in-memory filesystem (its pages are ordinary
+/// memory: a limit against one file taking it all).
+pub const MAX_FILE_SIZE: usize = 256 * 1024 * 1024;
 pub const PATH_MAX: usize = 4096;
 
 // open() flags (Linux values)
@@ -921,7 +923,7 @@ pub fn sys_copy_file_range(fd_in: u64, off_in: u64, fd_out: u64, off_out: u64, l
 
 /// memfd_create(name, flags): an anonymous file in memory. It's a file in
 /// the in-memory /tmp, removed at once, so it lives as long as its fds.
-/// (Limited to memory filesystems' 4 MiB per file.)
+/// (Its pages are ordinary memory, up to MAX_FILE_SIZE.)
 pub fn sys_memfd_create(name: u64, flags: u64) -> i64 {
     const MFD_CLOEXEC: u64 = 1;
     const MFD_ALLOW_SEALING: u64 = 2;
@@ -1353,7 +1355,7 @@ pub fn write_handle(h: &Handle, bytes: &[u8]) -> i64 {
                 let size = fs.meta(loc.ino)?.size;
                 let offset = if append { size } else { cur };
                 seals_allow_write(seals, offset, bytes.len(), size)?;
-                // The in-memory filesystem lives in the (small) kernel heap.
+                // (In-memory files: see MAX_FILE_SIZE.)
                 if fs.name() == "memfs" && offset as usize + bytes.len() > MAX_FILE_SIZE {
                     return Err(EFBIG);
                 }

@@ -525,6 +525,14 @@ pub fn mount_shm() {
     let _ = crate::filesystem::chmod("/dev/shm", 0o1777);
 }
 
+/// /run in memory, empty every boot (as Linux's tmpfs): services' sockets
+/// there (seatd's) mustn't outlive the boot they were made in.
+pub fn mount_run() {
+    let _ = crate::filesystem::make_dir("/run");
+    crate::mounts::mount("/run", Box::new(crate::fdfs::Fdfs::new()));
+    let _ = crate::filesystem::chmod("/run", 0o755);
+}
+
 // ---------------------------------------------------------------- statistics
 
 /// A disk's reads and writes (whole requests and 512-byte sectors), for

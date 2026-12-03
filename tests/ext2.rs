@@ -147,6 +147,11 @@ fn create_write_read_remove() {
     fs.remove(root, "sub", true).unwrap();
     fs.remove(root, "new.txt", false).unwrap();
     assert_eq!(fs.lookup(root, "new.txt"), Err(ENOENT));
+    // A Unix socket's name (bind on an ext2 disk: seatd's /run/seatd.sock).
+    let s = fs.create(root, "sock", FileType::Socket, 0o755).unwrap();
+    assert_eq!(fs.meta(s).unwrap().kind, FileType::Socket);
+    assert_eq!(fs.lookup(root, "sock"), Ok(s));
+    fs.remove(root, "sock", false).unwrap();
     assert_eq!(fs.free_counts(), (free_blocks, free_inodes), "everything freed");
 }
 

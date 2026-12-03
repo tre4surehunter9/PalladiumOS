@@ -228,6 +228,8 @@ pub fn init_default_files() {
     // (And glibc's, for Linux programs built against glibc.)
     let _ = make_dir("/lib");
     let _ = make_dir("/lib64");
+    // Where services keep their sockets and pids (seatd's /run/seatd.sock).
+    let _ = make_dir("/run");
     for (link, target) in [
         ("/lib/ld-musl-x86_64.so.1", "/usr/lib/libc.so"),
         ("/lib64/ld-linux-x86-64.so.2", "/usr/lib/ld-linux-x86-64.so.2"),

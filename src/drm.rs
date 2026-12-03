@@ -5,13 +5,19 @@
 //! Linux's simpledrm does.
 //!
 //! One CRTC (1), one encoder (2), one connector (3, "Virtual-1") and,
-//! for programs that ask for universal planes (Weston does), one primary
-//! plane (4, its "type" property the only one), with one mode: the
-//! screen's size at 60 Hz. Programs draw into dumb buffers
+//! for programs that ask for universal planes (Weston does), a primary
+//! plane (4) and, with a virtio GPU, a cursor plane (5) (their "type"
+//! property the only one), with one mode: the screen's size at 60 Hz.
+//!
+//! The cursor (CURSOR, CURSOR2: a 64x64 ARGB dumb buffer, and where) is
+//! the virtio GPU's hardware cursor, as X's pointer is: QEMU draws it, as
+//! your own pointer over its window, and moving it redraws nothing. Programs draw into dumb buffers
 //! (CREATE_DUMB, MAP_DUMB and mmap: ordinary memory, mapped cached), make
 //! framebuffers of them (ADDFB, ADDFB2: XRGB8888 or ARGB8888), and show
-//! one with SETCRTC, PAGE_FLIP or DIRTYFB: it's copied onto the screen
-//! (and a virtio GPU shown it at its next flush). A page flip finishes at
+//! one with SETCRTC, PAGE_FLIP or DIRTYFB. On a virtio GPU, a framebuffer
+//! of the screen's size is shown as it is, without copying (it becomes a
+//! resource of the device, and the screen points at it); otherwise it's
+//! copied onto the screen the console uses. A page flip finishes at
 //! once, paced to 60 a second, and its event (DRM_EVENT_FLIP_COMPLETE) is
 //! read from the file, as are WAIT_VBLANK's.
 //!
@@ -30,12 +36,14 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use spin::Mutex;
 
-use crate::syscall::{user_slice, user_slice_mut, EACCES, EAGAIN, EFAULT, EINTR, EINVAL, ENODEV, ENOENT, ENOMEM, ENOSPC};
+use crate::syscall::{user_slice, user_slice_mut, EACCES, EAGAIN, EFAULT, EINTR, EINVAL, ENODEV, ENOENT, ENOMEM, ENOSPC, ENXIO};
 
 const CRTC: u32 = 1;
 const ENCODER: u32 = 2;
 const CONNECTOR: u32 = 3;
 const PLANE: u32 = 4;
+const CURSOR_PLANE: u32 = 5;
+const CURSOR_SIZE: u32 = 64;
 /// The plane's "type" property (an enum: Overlay 0, Primary 1, Cursor 2).
 const PROP_TYPE: u32 = 10;
 const DRM_MODE_OBJECT_PLANE: u32 = 0xeeee_eeee;
@@ -58,6 +66,8 @@ const FRAME_NS: u64 = 16_666_667;
 struct Buffer {
     phys: u64,
     pages: usize,
+    /// Its virtio GPU resource, once shown that way (0: none).
+    resource: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -85,6 +95,11 @@ struct State {
     /// Frames shown so far (the vblank sequence), and when the last was.
     sequence: u32,
     last_frame_ns: u64,
+    /// The cursor: where its image's top left corner is, its hot spot,
+    /// and whether it's shown.
+    cursor_at: (i32, i32),
+    cursor_hot: (i32, i32),
+    cursor_shown: bool,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -98,6 +113,9 @@ static STATE: Mutex<State> = Mutex::new(State {
     next_client: 1,
     sequence: 0,
     last_frame_ns: 0,
+    cursor_at: (0, 0),
+    cursor_hot: (0, 0),
+    cursor_shown: false,
 });
 
 /// Where processes reading events wait.
@@ -165,15 +183,31 @@ pub fn open() -> Result<Arc<Client>, i64> {
 
 /// The console takes the screen back.
 fn release_screen(owner: u64) {
+    hide_cursor();
+    crate::virtio_gpu::show_console();
     if crate::vga_buffer::is_graphics() && crate::vga_buffer::graphics_owner() == owner {
         crate::vga_buffer::set_graphics(false, 0);
     }
 }
 
-/// Copy framebuffer `fb` onto the screen.
-fn show(s: &State, fb: &Framebuffer) {
+/// Show framebuffer `fb`: as it is (a virtio GPU resource) when it's the
+/// screen's size with packed lines, else copied onto the console's screen.
+fn show(s: &mut State, fb: &Framebuffer) {
     let Some((dst, sw, sh, stride, bgr)) = screen() else { return };
-    let Some(buf) = s.buffers.get(&fb.handle) else { return };
+    let Some(&buf) = s.buffers.get(&fb.handle) else { return };
+    if crate::virtio_gpu::screen_size() == Some((fb.width, fb.height)) && fb.offset == 0 && fb.pitch == fb.width * 4 {
+        let mut resource = buf.resource;
+        if resource == 0 {
+            resource = crate::virtio_gpu::create_resource(buf.phys, buf.pages * 4096, fb.width, fb.height).unwrap_or(0);
+            if let Some(b) = s.buffers.get_mut(&fb.handle) {
+                b.resource = resource;
+            }
+        }
+        if resource != 0 && crate::virtio_gpu::show_resource(resource) {
+            return;
+        }
+    }
+    crate::virtio_gpu::show_console(); // (the copy goes on the console's screen)
     let src = crate::memory::phys_to_virt(buf.phys) as *const u8;
     let (w, h) = (fb.width.min(sw) as usize, fb.height.min(sh) as usize);
     let size = (buf.pages * 4096) as u64;
@@ -271,6 +305,88 @@ pub fn buffer_for_offset(offset: u64, len: u64) -> Option<(u64, u64)> {
     let size = (b.pages * 4096) as u64;
     let within = offset & 0xffff_ffff;
     (within + len <= size).then_some((b.phys + within, size - within))
+}
+
+// ---- The cursor ----
+
+fn hide_cursor() {
+    let mut s = STATE.lock();
+    if s.cursor_shown {
+        s.cursor_shown = false;
+        drop(s);
+        crate::virtio_gpu::cursor_move(0, 0, false);
+    }
+}
+
+/// Show the cursor at its place (the hot spot is where the pointer is).
+fn place_cursor(s: &State) {
+    if s.cursor_shown {
+        crate::virtio_gpu::cursor_move(s.cursor_at.0 + s.cursor_hot.0, s.cursor_at.1 + s.cursor_hot.1, true);
+    }
+}
+
+/// struct drm_mode_cursor (CURSOR) / drm_mode_cursor2 (CURSOR2: with the
+/// hot spot): flags (BO 1: a new image, from a dumb buffer, 0 hides it;
+/// MOVE 2: a new place), CRTC, x, y, width, height, handle[, hot x, y].
+fn cursor(c: &Client, a: &[u8], with_hot: bool) -> Result<(), i64> {
+    const BO: u32 = 1;
+    const MOVE: u32 = 2;
+    need(a, if with_hot { 36 } else { 28 })?;
+    if u32_at(a, 4) != CRTC {
+        return Err(ENOENT);
+    }
+    let flags = u32_at(a, 0);
+    let mut s = STATE.lock();
+    master(&s, c)?;
+    if flags & MOVE != 0 {
+        s.cursor_at = (u32_at(a, 8) as i32, u32_at(a, 12) as i32);
+    }
+    if flags & BO != 0 {
+        let (w, h, handle) = (u32_at(a, 16), u32_at(a, 20), u32_at(a, 24));
+        if handle == 0 {
+            s.cursor_shown = false;
+            drop(s);
+            crate::virtio_gpu::cursor_move(0, 0, false);
+            return Ok(());
+        }
+        if w == 0 || h == 0 || w > CURSOR_SIZE || h > CURSOR_SIZE {
+            return Err(EINVAL);
+        }
+        let buf = *s.buffers.get(&handle).ok_or(ENOENT)?;
+        if (buf.pages * 4096) < (w * h * 4) as usize {
+            return Err(EINVAL);
+        }
+        // Its rows (w pixels, 4 bytes each, packed: a dumb buffer of a
+        // cursor's width) into the 64x64 image.
+        let src = crate::memory::phys_to_virt(buf.phys) as *const u8;
+        let mut image = alloc::vec![0u8; (CURSOR_SIZE * CURSOR_SIZE * 4) as usize];
+        let pitch = (w * 4).next_multiple_of(64) as usize;
+        for y in 0..h as usize {
+            let row = unsafe { core::slice::from_raw_parts(src.add(y * pitch), w as usize * 4) };
+            image[y * CURSOR_SIZE as usize * 4..][..w as usize * 4].copy_from_slice(row);
+        }
+        s.cursor_hot = if with_hot { (u32_at(a, 28) as i32, u32_at(a, 32) as i32) } else { (0, 0) };
+        let hot = (s.cursor_hot.0.max(0) as u32, s.cursor_hot.1.max(0) as u32);
+        if !crate::virtio_gpu::cursor_image(hot.0, hot.1, &image) {
+            return Err(ENXIO);
+        }
+        s.cursor_shown = true;
+    }
+    place_cursor(&s);
+    Ok(())
+}
+
+/// The planes a program sees: with universal planes, the primary one and
+/// (with a hardware cursor) the cursor's.
+fn planes(c: &Client) -> Vec<u32> {
+    let mut v = Vec::new();
+    if c.universal_planes.load(core::sync::atomic::Ordering::SeqCst) {
+        v.push(PLANE);
+        if crate::virtio_gpu::has_cursor() {
+            v.push(CURSOR_PLANE);
+        }
+    }
+    v
 }
 
 // ---- The mode ----
@@ -545,10 +661,11 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
             }
             s.shown = fb_id;
             crate::vga_buffer::set_graphics(true, c.tgid);
-            show(&s, &fb);
+            show(&mut s, &fb);
             Ok(())
         }
-        0xA3 | 0xBB => Ok(()), // DRM_IOCTL_MODE_CURSOR, CURSOR2: no hardware cursor here (yet)
+        0xA3 => cursor(c, a, false), // DRM_IOCTL_MODE_CURSOR
+        0xBB => cursor(c, a, true),  // DRM_IOCTL_MODE_CURSOR2
         0xA4 | 0xA5 => Err(EINVAL), // GETGAMMA, SETGAMMA: no gamma
         0xA6 => {
             // DRM_IOCTL_MODE_GETENCODER
@@ -699,7 +816,7 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
                 let mut s = STATE.lock();
                 let fb = *s.framebuffers.get(&fb_id).ok_or(ENOENT)?;
                 s.shown = fb_id;
-                show(&s, &fb);
+                show(&mut s, &fb);
                 s.sequence = s.sequence.wrapping_add(1);
                 s.last_frame_ns = now_ns();
                 (s.sequence, s.last_frame_ns)
@@ -713,11 +830,11 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
             // DRM_IOCTL_MODE_DIRTYFB: the shown framebuffer changed (the
             // whole of it is copied again)
             need(a, 24)?;
-            let s = STATE.lock();
+            let mut s = STATE.lock();
             let id = u32_at(a, 0);
             let fb = *s.framebuffers.get(&id).ok_or(ENOENT)?;
             if s.shown == id {
-                show(&s, &fb);
+                show(&mut s, &fb);
             }
             Ok(())
         }
@@ -742,7 +859,7 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
             unsafe { core::ptr::write_bytes(crate::memory::phys_to_virt(phys) as *mut u8, 0, pages * 4096) };
             let handle = s.next_handle;
             s.next_handle += 1;
-            s.buffers.insert(handle, Buffer { phys, pages });
+            s.buffers.insert(handle, Buffer { phys, pages, resource: 0 });
             put_u32(a, 16, handle);
             put_u32(a, 20, pitch);
             put_u64(a, 24, (pages * 4096) as u64);
@@ -764,6 +881,9 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
             need(a, 4)?;
             let mut s = STATE.lock();
             let b = s.buffers.remove(&u32_at(a, 0)).ok_or(ENOENT)?;
+            if b.resource != 0 {
+                crate::virtio_gpu::destroy_resource(b.resource);
+            }
             s.spare.push((b.phys, b.pages));
             Ok(())
         }
@@ -771,24 +891,32 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
             // DRM_IOCTL_MODE_GETPLANERESOURCES: the primary plane, for
             // programs that asked for universal planes (as on Linux)
             need(a, 16)?;
-            let planes: &[u32] = if c.universal_planes.load(core::sync::atomic::Ordering::SeqCst) { &[PLANE] } else { &[] };
-            give_ids(u64_at(a, 0), u32_at(a, 8), planes)?;
+            let planes = planes(c);
+            give_ids(u64_at(a, 0), u32_at(a, 8), &planes)?;
             put_u32(a, 8, planes.len() as u32);
             Ok(())
         }
         0xB6 => {
             // DRM_IOCTL_MODE_GETPLANE: struct drm_mode_get_plane
             need(a, 32)?;
-            if u32_at(a, 0) != PLANE {
+            let id = u32_at(a, 0);
+            if !planes(c).contains(&id) {
                 return Err(ENOENT);
             }
-            let shown = STATE.lock().shown;
-            put_u32(a, 4, if shown != 0 { CRTC } else { 0 });
-            put_u32(a, 8, shown);
+            let (active, fb, formats): (bool, u32, &[u32]) = {
+                let s = STATE.lock();
+                if id == PLANE {
+                    (s.shown != 0, s.shown, &[DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888])
+                } else {
+                    (s.cursor_shown, 0, &[DRM_FORMAT_ARGB8888])
+                }
+            };
+            put_u32(a, 4, if active { CRTC } else { 0 });
+            put_u32(a, 8, fb);
             put_u32(a, 12, 1); // possible CRTCs
             put_u32(a, 16, 0);
-            give_ids(u64_at(a, 24), u32_at(a, 20), &[DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888])?;
-            put_u32(a, 20, 2);
+            give_ids(u64_at(a, 24), u32_at(a, 20), formats)?;
+            put_u32(a, 20, formats.len() as u32);
             Ok(())
         }
         0xB9 => {
@@ -797,12 +925,13 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
             // (Primary); nothing else has any.
             need(a, 32)?;
             let (obj, kind) = (u32_at(a, 20), u32_at(a, 24));
-            if kind == DRM_MODE_OBJECT_PLANE && obj == PLANE {
+            if kind == DRM_MODE_OBJECT_PLANE && (obj == PLANE || obj == CURSOR_PLANE) {
                 let (props_ptr, values_ptr, room) = (u64_at(a, 0), u64_at(a, 8), u32_at(a, 16));
                 if room >= 1 && props_ptr != 0 && values_ptr != 0 {
                     give_ids(props_ptr, room, &[PROP_TYPE])?;
                     let out = unsafe { user_slice_mut(values_ptr, 8) }.ok_or(EFAULT)?;
-                    out.copy_from_slice(&1u64.to_le_bytes());
+                    let kind: u64 = if obj == PLANE { 1 } else { 2 }; // Primary, Cursor
+                    out.copy_from_slice(&kind.to_le_bytes());
                 }
                 put_u32(a, 16, 1);
             } else {
@@ -855,6 +984,16 @@ pub fn populate_sysfs() {
     let _ = crate::mounts::symlink("../../devices/virtual/drm/card0", "/sys/class/drm/card0");
     let _ = crate::mounts::symlink("../../devices/virtual/drm/card0/card0-Virtual-1", "/sys/class/drm/card0-Virtual-1");
     let _ = crate::mounts::symlink("../../devices/virtual/drm/card0", "/sys/dev/char/226:0");
+}
+
+/// Frames shown by page flips so far (the vblank sequence), for tests.
+pub fn frames() -> u32 {
+    STATE.lock().sequence
+}
+
+/// Is a framebuffer on the screen (a compositor has it)?
+pub fn showing() -> bool {
+    STATE.lock().shown != 0
 }
 
 /// Linux's device number of /dev/dri/card0: 226, 0.

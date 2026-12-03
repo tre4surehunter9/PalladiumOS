@@ -280,10 +280,15 @@ fn mount_filesystems() {
     let mut tmp = Fdfs::new();
     let _ = mounts::FileSystem::chmod(&mut tmp, 0, 0o1777); // sticky, writable by everyone
     mounts::mount("/tmp", Box::new(tmp));
+    // X servers' sockets (Xwayland's, TinyX's): /tmp/.X11-unix, sticky and
+    // writable by everyone, as Linux makes it at boot.
+    let _ = palladiumos::filesystem::make_dir("/tmp/.X11-unix");
+    let _ = palladiumos::filesystem::chmod("/tmp/.X11-unix", 0o1777);
     boot_ok!("Mounted /bin and /tmp (in memory)");
     mounts::mount("/dev", Box::new(DevFs));
     boot_ok!("Mounted /dev (console, tty, null, zero, random, urandom)");
     palladiumos::block::mount_shm();
+    palladiumos::block::mount_run();
     boot_ok!("Mounted /dev/shm (shared memory, in memory)");
     mounts::mount("/proc", Box::new(palladiumos::procfs::ProcFs));
     boot_ok!("Mounted /proc (processes and system information)");

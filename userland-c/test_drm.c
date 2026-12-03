@@ -5,13 +5,18 @@
  *  2. GETRESOURCES: one CRTC, connector and encoder; the connector is
  *     connected with one mode, the screen's size at 60 Hz;
  *  3. a dumb buffer: CREATE_DUMB, MAP_DUMB, mmap, drawn into;
- *  4. ADDFB2 (XRGB8888), SETCRTC shows it: the pixels land on the screen
- *     (read back through /dev/fb0); GETCRTC reports it;
+ *  4. ADDFB2 (XRGB8888), SETCRTC shows it (GETCRTC reports it): without a
+ *     virtio GPU its pixels are copied onto the screen (read back through
+ *     /dev/fb0); with one it's shown as it is (a resource of the device,
+ *     which /dev/fb0 doesn't see: it keeps the console's);
  *  5. PAGE_FLIP with an event: the event is read from the file (poll says
  *     so first), with the user data, and flips are paced to about 60 a
  *     second; WAIT_VBLANK answers;
  *  6. only the master changes what's shown; SETCRTC with no framebuffer
- *     gives the screen back; RMFB, DESTROY_DUMB.
+ *     gives the screen back; RMFB, DESTROY_DUMB;
+ *  7. universal planes: the primary plane and (with a virtio GPU) the
+ *     cursor plane, each with its "type"; the cursor shown from a 64x64
+ *     dumb buffer, moved (CURSOR, CURSOR2) and hidden.
  * The structs are Linux's (drm.h, drm_mode.h), written out here. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -96,6 +101,14 @@ union drm_wait_vblank {
 #define DRM_IOCTL_MODE_MAP_DUMB DRM_IOWR(0xB3, struct drm_mode_map_dumb)
 #define DRM_IOCTL_MODE_DESTROY_DUMB DRM_IOWR(0xB4, struct drm_mode_destroy_dumb)
 #define DRM_IOCTL_MODE_ADDFB2 DRM_IOWR(0xB8, struct drm_mode_fb_cmd2)
+struct drm_mode_get_plane_res { uint64_t plane_id_ptr; uint32_t count_planes, pad; };
+struct drm_mode_obj_get_properties { uint64_t props_ptr, prop_values_ptr; uint32_t count_props, obj_id, obj_type, pad; };
+struct drm_mode_cursor { uint32_t flags, crtc_id; int32_t x, y; uint32_t width, height, handle; };
+struct drm_mode_cursor2 { uint32_t flags, crtc_id; int32_t x, y; uint32_t width, height, handle; int32_t hot_x, hot_y; };
+#define DRM_IOCTL_MODE_GETPLANERESOURCES DRM_IOWR(0xB5, struct drm_mode_get_plane_res)
+#define DRM_IOCTL_MODE_OBJ_GETPROPERTIES DRM_IOWR(0xB9, struct drm_mode_obj_get_properties)
+#define DRM_IOCTL_MODE_CURSOR DRM_IOWR(0xA3, struct drm_mode_cursor)
+#define DRM_IOCTL_MODE_CURSOR2 DRM_IOWR(0xBB, struct drm_mode_cursor2)
 #define DRM_FORMAT_XRGB8888 0x34325258
 
 static int failures;
@@ -188,6 +201,18 @@ int main(void) {
     struct drm_mode_get_encoder ge = {.encoder_id = enc};
     check(ioctl(fd, DRM_IOCTL_MODE_GETENCODER, &ge) == 0 && ge.possible_crtcs == 1 && ge.crtc_id == crtc, "GETENCODER");
 
+    /* A virtio GPU (it has the cursor plane) shows framebuffers directly. */
+    int direct = 0;
+    {
+        int probe = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+        struct drm_set_client_cap upc = {.capability = 2, .value = 1};
+        uint32_t ids[4];
+        struct drm_mode_get_plane_res r = {.plane_id_ptr = (uintptr_t)ids, .count_planes = 4};
+        if (probe >= 0 && ioctl(probe, DRM_IOCTL_SET_CLIENT_CAP, &upc) == 0 && ioctl(probe, DRM_IOCTL_MODE_GETPLANERESOURCES, &r) == 0)
+            direct = r.count_planes == 2;
+        close(probe);
+    }
+
     uint32_t w = mode.hdisplay, h = mode.vdisplay;
     uint32_t handles[2], fbs[2], pitches[2];
     uint32_t *pixels[2];
@@ -228,7 +253,9 @@ int main(void) {
     check(ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &gcr) == 0 && gcr.fb_id == fbs[0] && gcr.mode_valid, "GETCRTC: it's shown");
     int fb0 = open("/dev/fb0", O_RDONLY);
     uint32_t px = 0;
-    check(fb0 >= 0 && pread(fb0, &px, 4, (h / 2 * w + w / 2) * 4) == 4 && (px & 0xffffff) == 0x336699, "the screen shows it");
+    check(fb0 >= 0 && pread(fb0, &px, 4, (h / 2 * w + w / 2) * 4) == 4, "read /dev/fb0");
+    check(direct || (px & 0xffffff) == 0x336699, "the screen shows it (copied: no virtio GPU)");
+    check(!direct || (px & 0xffffff) != 0x336699, "with a virtio GPU it's shown directly, not copied");
 
     struct pollfd p = {fd, POLLIN, 0};
     check(poll(&p, 1, 0) == 0, "no events yet");
@@ -244,10 +271,51 @@ int main(void) {
     }
     double took = now() - t0;
     check(took > 0.07 && took < 1.0, "flips paced to about 60 a second");
-    check(pread(fb0, &px, 4, (h / 2 * w + w / 2) * 4) == 4 && (px & 0xffffff) == 0x336699, "the last flip shows fb 0 again");
+    check(pread(fb0, &px, 4, (h / 2 * w + w / 2) * 4) == 4 && (direct || (px & 0xffffff) == 0x336699), "the last flip shows fb 0 again");
 
     union drm_wait_vblank wv = {.request = {.type = 1 /* relative */, .sequence = 0}};
     check(ioctl(fd, DRM_IOCTL_WAIT_VBLANK, &wv) == 0 && wv.reply.sequence >= (uint32_t)flips, "WAIT_VBLANK");
+
+    /* 7. Universal planes, and the cursor. */
+    uint32_t planes[4] = {0};
+    struct drm_mode_get_plane_res pr = {0};
+    check(ioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) == 0 && pr.count_planes == 0, "no planes without universal planes");
+    struct drm_set_client_cap up = {.capability = 2, .value = 1};
+    check(ioctl(fd, DRM_IOCTL_SET_CLIENT_CAP, &up) == 0, "DRM_CLIENT_CAP_UNIVERSAL_PLANES");
+    pr.plane_id_ptr = (uintptr_t)planes;
+    pr.count_planes = 4;
+    check(ioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) == 0 && (pr.count_planes == 1 || pr.count_planes == 2),
+          "the primary plane (and the cursor's)");
+    for (uint32_t i = 0; i < pr.count_planes && i < 4; i++) {
+        uint32_t prop = 0;
+        uint64_t value = 9;
+        struct drm_mode_obj_get_properties op = {.props_ptr = (uintptr_t)&prop, .prop_values_ptr = (uintptr_t)&value,
+                                                 .count_props = 1, .obj_id = planes[i], .obj_type = 0xeeeeeeee};
+        check(ioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op) == 0 && op.count_props == 1 && value == (i == 0 ? 1 : 2),
+              "each plane's type: Primary, Cursor");
+    }
+    if (pr.count_planes == 2) {
+        struct drm_mode_create_dumb cb = {.width = 64, .height = 64, .bpp = 32};
+        check(ioctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &cb) == 0 && cb.pitch == 256, "a 64x64 cursor buffer");
+        struct drm_mode_map_dumb cm = {.handle = cb.handle};
+        ioctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &cm);
+        uint32_t *img = mmap(NULL, cb.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, cm.offset);
+        if (img != MAP_FAILED)
+            for (int i = 0; i < 64 * 64; i++)
+                img[i] = 0xff00ff00;
+        struct drm_mode_cursor cur = {.flags = 1 | 2, .crtc_id = crtc, .x = 100, .y = 80, .width = 64, .height = 64, .handle = cb.handle};
+        check(ioctl(fd, DRM_IOCTL_MODE_CURSOR, &cur) == 0, "CURSOR: shown from the dumb buffer");
+        struct drm_mode_cursor mv = {.flags = 2, .crtc_id = crtc, .x = 300, .y = 200};
+        check(ioctl(fd, DRM_IOCTL_MODE_CURSOR, &mv) == 0, "CURSOR: moved");
+        struct drm_mode_cursor2 c2 = {.flags = 1, .crtc_id = crtc, .width = 64, .height = 64, .handle = cb.handle, .hot_x = 3, .hot_y = 4};
+        check(ioctl(fd, DRM_IOCTL_MODE_CURSOR2, &c2) == 0, "CURSOR2: with a hot spot");
+        struct drm_mode_cursor big = {.flags = 1, .crtc_id = crtc, .width = 65, .height = 64, .handle = cb.handle};
+        check(ioctl(fd, DRM_IOCTL_MODE_CURSOR, &big) < 0 && errno == EINVAL, "a cursor bigger than 64x64: EINVAL");
+        struct drm_mode_cursor hide = {.flags = 1, .crtc_id = crtc, .handle = 0};
+        check(ioctl(fd, DRM_IOCTL_MODE_CURSOR, &hide) == 0, "CURSOR: hidden");
+        struct drm_mode_destroy_dumb cd = {.handle = cb.handle};
+        ioctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &cd);
+    }
 
     struct drm_mode_crtc off = {.crtc_id = crtc};
     check(ioctl(fd, DRM_IOCTL_MODE_SETCRTC, &off) == 0, "SETCRTC with no framebuffer: the console's back");

@@ -337,6 +337,13 @@ impl UnixSocket {
             if !has_data && !writers_gone && self.nonblocking_for(flags) {
                 return Err(EAGAIN);
             }
+            // Wait for the data before looking for its fds: the sender
+            // queues a batch before writing its first byte, so once that
+            // byte is here, so are they. (Looking first, a reader that then
+            // waited took the byte without its fds.)
+            if !self.nonblocking_for(flags) {
+                pipe::wait_readable(&rx)?;
+            }
             // Where the next passed fds are: read up to them, or (starting
             // right at them) the data sent with them, up to the batch after.
             let (limit, take) = {

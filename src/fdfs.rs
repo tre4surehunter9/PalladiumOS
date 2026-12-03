@@ -3,12 +3,133 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use alloc::vec;
+use x86_64::structures::paging::{FrameAllocator, FrameDeallocator, PhysFrame};
+use x86_64::PhysAddr;
+
+/// A file's bytes, in pages of physical memory (as programs' memory is),
+/// not in the kernel's heap (32 MiB in all): /bin's programs, /tmp's files
+/// and the memfds Wayland programs share their windows' pictures in. A page
+/// is taken when it's first written; holes read as zeros.
+pub struct FileData {
+    len: usize,
+    /// Each page's physical address (0: a hole).
+    pages: Vec<u64>,
+}
+
+impl FileData {
+    pub const fn new() -> FileData {
+        FileData { len: 0, pages: Vec::new() }
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> FileData {
+        let mut d = FileData::new();
+        let _ = d.write_at(0, bytes);
+        d
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    fn page(&self, i: usize) -> Option<*mut u8> {
+        match self.pages.get(i) {
+            Some(&p) if p != 0 => Some(crate::memory::phys_ptr(PhysAddr::new(p))),
+            _ => None,
+        }
+    }
+
+    /// Copy out what's at `offset` (up to the end): the bytes read.
+    pub fn read_at(&self, offset: usize, buf: &mut [u8]) -> usize {
+        if offset >= self.len {
+            return 0;
+        }
+        let n = buf.len().min(self.len - offset);
+        let mut done = 0;
+        while done < n {
+            let at = offset + done;
+            let (page, within) = (at / 4096, at % 4096);
+            let k = (4096 - within).min(n - done);
+            match self.page(page) {
+                Some(p) => unsafe { core::ptr::copy_nonoverlapping(p.add(within), buf[done..].as_mut_ptr(), k) },
+                None => buf[done..done + k].fill(0),
+            }
+            done += k;
+        }
+        n
+    }
+
+    /// Write `bytes` at `offset`, growing the file. Err if memory ran out.
+    pub fn write_at(&mut self, offset: usize, bytes: &[u8]) -> Result<(), ()> {
+        let end = offset.checked_add(bytes.len()).ok_or(())?;
+        let need = end.div_ceil(4096);
+        if self.pages.len() < need {
+            self.pages.try_reserve(need - self.pages.len()).map_err(|_| ())?;
+            self.pages.resize(need, 0);
+        }
+        let mut done = 0;
+        while done < bytes.len() {
+            let at = offset + done;
+            let (page, within) = (at / 4096, at % 4096);
+            let k = (4096 - within).min(bytes.len() - done);
+            if self.pages[page] == 0 {
+                let frame = crate::memory::FRAME_ALLOCATOR.lock().as_mut().and_then(|f| f.allocate_frame()).ok_or(())?;
+                crate::memory::zero_frame(frame);
+                self.pages[page] = frame.start_address().as_u64();
+            }
+            let p = self.page(page).unwrap();
+            unsafe { core::ptr::copy_nonoverlapping(bytes[done..].as_ptr(), p.add(within), k) };
+            done += k;
+        }
+        self.len = self.len.max(end);
+        Ok(())
+    }
+
+    /// Exactly `len` bytes: pages past the end are freed, and what's left
+    /// of the last page past the end is zeroed (it reads as zeros if the
+    /// file grows again).
+    pub fn resize(&mut self, len: usize) {
+        if len < self.len {
+            let keep = len.div_ceil(4096);
+            for p in self.pages.drain(keep.min(self.pages.len())..) {
+                free_page(p);
+            }
+            if len % 4096 != 0 {
+                if let Some(p) = self.page(len / 4096) {
+                    unsafe { core::ptr::write_bytes(p.add(len % 4096), 0, 4096 - len % 4096) };
+                }
+            }
+        }
+        self.len = len;
+    }
+
+    pub fn to_vec(&self) -> Vec<u8> {
+        let mut v = vec![0u8; self.len];
+        self.read_at(0, &mut v);
+        v
+    }
+}
+
+fn free_page(p: u64) {
+    if p != 0 {
+        if let Some(f) = crate::memory::FRAME_ALLOCATOR.lock().as_mut() {
+            unsafe { f.deallocate_frame(PhysFrame::containing_address(PhysAddr::new(p))) };
+        }
+    }
+}
+
+impl Drop for FileData {
+    fn drop(&mut self) {
+        for &p in &self.pages {
+            free_page(p);
+        }
+    }
+}
 
 /// A single node in the filesystem — either a file or a directory.
 pub enum Node {
     File {
         name: String,
-        data: Vec<u8>,
+        data: FileData,
     },
     Dir {
         name: String,
@@ -54,6 +175,12 @@ pub struct Fdfs {
     links: Vec<(usize, String, usize)>,
     /// Its type in /proc/mounts ("memfs", or "sysfs" for /sys).
     kind: &'static str,
+    /// Open files (and shared mappings) of each file node.
+    open: alloc::collections::BTreeMap<usize, usize>,
+    /// Files whose last name is gone while they're open: their bytes go
+    /// when they're closed. (A removed node stays in `nodes`, empty, so the
+    /// other nodes keep their numbers.)
+    orphans: alloc::collections::BTreeSet<usize>,
 }
 
 impl Fdfs {
@@ -72,7 +199,29 @@ impl Fdfs {
             owners: Default::default(),
             links: Vec::new(),
             kind: "memfs",
+            open: Default::default(),
+            orphans: Default::default(),
         }
+    }
+
+    /// A file node lost its last name: its bytes go now, or when it's
+    /// closed if it's open.
+    fn unlinked(&mut self, idx: usize) {
+        if !matches!(self.nodes.get(idx), Some(Node::File { .. })) {
+            return;
+        }
+        if self.open.get(&idx).copied().unwrap_or(0) > 0 {
+            self.orphans.insert(idx);
+        } else {
+            self.free_data(idx);
+        }
+    }
+
+    fn free_data(&mut self, idx: usize) {
+        if let Some(Node::File { data, .. }) = self.nodes.get_mut(idx) {
+            *data = FileData::new();
+        }
+        self.orphans.remove(&idx);
     }
 
     /// An empty one named `kind` in /proc/mounts.
@@ -137,7 +286,7 @@ impl Fdfs {
         let idx = self.resolve(path).ok_or("File not found")?;
         match &self.nodes[idx] {
             Node::File { data, .. } => {
-                String::from_utf8(data.clone()).map_err(|_| "File is not valid UTF-8")
+                String::from_utf8(data.to_vec()).map_err(|_| "File is not valid UTF-8")
             }
             Node::Dir { .. } => Err("Is a directory"),
         }
@@ -161,7 +310,7 @@ impl Fdfs {
         if let Some(existing_idx) = self.find_child(parent_idx, filename) {
             match &mut self.nodes[existing_idx] {
                 Node::File { data, .. } => {
-                    *data = contents.as_bytes().to_vec();
+                    *data = FileData::from_bytes(contents.as_bytes());
                     return Ok(());
                 }
                 Node::Dir { .. } => return Err("Is a directory"),
@@ -172,7 +321,7 @@ impl Fdfs {
         let new_idx = self.nodes.len();
         self.nodes.push(Node::File {
             name: filename.to_string(),
-                        data: contents.as_bytes().to_vec(),
+                        data: FileData::from_bytes(contents.as_bytes()),
         });
 
         // Add to parent's children list
@@ -229,6 +378,9 @@ impl Fdfs {
         if let Node::Dir { children, .. } = &mut self.nodes[parent_idx] {
             children.retain(|&idx| idx != target_idx);
         }
+        if !self.links.iter().any(|&(_, _, n)| n == target_idx) {
+            self.unlinked(target_idx);
+        }
 
         // We leave the node in the Vec as a tombstone to avoid
         // invalidating other indices. For a hobby OS this is fine.
@@ -256,7 +408,7 @@ impl Fdfs {
             return Err("Already exists");
         }
         let new_idx = self.nodes.len();
-        self.nodes.push(Node::File { name: filename.to_string(), data: Vec::new() });
+        self.nodes.push(Node::File { name: filename.to_string(), data: FileData::new() });
         if let Node::Dir { children, .. } = &mut self.nodes[parent_idx] {
             children.push(new_idx);
         }
@@ -275,14 +427,7 @@ impl Fdfs {
     /// (0 at or past the end of the file).
     pub fn read_at(&self, idx: usize, offset: usize, buf: &mut [u8]) -> Result<usize, &'static str> {
         match self.nodes.get(idx).ok_or("Not found")? {
-            Node::File { data, .. } => {
-                if offset >= data.len() {
-                    return Ok(0);
-                }
-                let n = buf.len().min(data.len() - offset);
-                buf[..n].copy_from_slice(&data[offset..offset + n]);
-                Ok(n)
-            }
+            Node::File { data, .. } => Ok(data.read_at(offset, buf)),
             Node::Dir { .. } => Err("Is a directory"),
         }
     }
@@ -291,11 +436,7 @@ impl Fdfs {
     pub fn write_at(&mut self, idx: usize, offset: usize, bytes: &[u8]) -> Result<usize, &'static str> {
         match self.nodes.get_mut(idx).ok_or("Not found")? {
             Node::File { data, .. } => {
-                let end = offset.checked_add(bytes.len()).ok_or("File too large")?;
-                if data.len() < end {
-                    data.resize(end, 0);
-                }
-                data[offset..end].copy_from_slice(bytes);
+                data.write_at(offset, bytes).map_err(|_| "No memory")?;
                 Ok(bytes.len())
             }
             Node::Dir { .. } => Err("Is a directory"),
@@ -306,7 +447,7 @@ impl Fdfs {
     pub fn truncate(&mut self, idx: usize, len: usize) -> Result<(), &'static str> {
         match self.nodes.get_mut(idx).ok_or("Not found")? {
             Node::File { data, .. } => {
-                data.resize(len, 0);
+                data.resize(len);
                 Ok(())
             }
             Node::Dir { .. } => Err("Is a directory"),
@@ -373,7 +514,7 @@ impl Fdfs {
         self.nodes.push(if is_dir {
             Node::Dir { name: name.to_string(), children: Vec::new() }
         } else {
-            Node::File { name: name.to_string(), data: Vec::new() }
+            Node::File { name: name.to_string(), data: FileData::new() }
         });
         if let Node::Dir { children, .. } = &mut self.nodes[dir] {
             children.push(idx);
@@ -413,6 +554,7 @@ impl Fdfs {
         if let Node::Dir { children, .. } = &mut self.nodes[dir] {
             children.retain(|&c| c != target);
         }
+        self.unlinked(target);
         Ok(())
     }
 }
@@ -509,7 +651,7 @@ impl FileSystem for Fdfs {
     fn readlink(&mut self, ino: Ino) -> FsResult<String> {
         let i = ino as usize;
         match self.nodes.get(i) {
-            Some(Node::File { data, .. }) if self.symlinks.contains(&i) => Ok(String::from_utf8_lossy(data).into_owned()),
+            Some(Node::File { data, .. }) if self.symlinks.contains(&i) => Ok(String::from_utf8_lossy(&data.to_vec()).into_owned()),
             Some(_) => Err(EINVAL),
             None => Err(ENOENT),
         }
@@ -577,6 +719,22 @@ impl FileSystem for Fdfs {
 
     fn remove(&mut self, dir: Ino, name: &str, _is_dir: bool) -> FsResult<()> {
         self.remove_in(dir as usize, name)
+    }
+
+    fn open_inode(&mut self, ino: Ino) {
+        *self.open.entry(ino as usize).or_insert(0) += 1;
+    }
+
+    fn close_inode(&mut self, ino: Ino) {
+        let idx = ino as usize;
+        let n = self.open.entry(idx).or_insert(1);
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            self.open.remove(&idx);
+            if self.orphans.contains(&idx) {
+                self.free_data(idx);
+            }
+        }
     }
 
     /// A hard link: another name for a file (not a directory).
