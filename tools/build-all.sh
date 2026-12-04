@@ -181,6 +181,12 @@ done
 if [ -n "$built" ] && [ -x target/sysroot/bin/makewhatis ]; then
     target/sysroot/bin/makewhatis target/sysroot/share/man 2>/dev/null || true
 fi
+# The packages, and cargo run's system disk made with them (every package
+# installed by apk: what's on it is apk's to add, remove and upgrade).
+if { [ -n "$built" ] || [ ! -f target/packages/dev-usr.img ]; } && [ -x target/ports/bin-host/apk ]; then
+    echo "==> packages, and the dev system disk"
+    python3 tools/make-packages.py --dev-img || echo "==> packages FAILED (cargo run keeps its old system disk)" >&2
+fi
 
 echo
 echo "Built:${built:- nothing}"

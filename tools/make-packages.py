@@ -3,8 +3,11 @@
 """PalladiumOS's packages and their repository, for apk (apk.sh's).
 
     tools/make-packages.py            the packages and the signed index
-    tools/make-packages.py --usr-img  ...and a system disk made by
-                                      installing palladium-desktop with them
+    tools/make-packages.py --usr-img  ...and the release's system disk:
+                                      palladium-desktop installed with them
+    tools/make-packages.py --dev-img  ...and cargo run's (and the tests'):
+                                      every package installed (build-all.sh
+                                      makes it after building ports)
 
 One package for each port: the files it installed (build-all.sh records
 them in target/ports/manifests; their newest copies are in target/sysroot,
@@ -41,6 +44,10 @@ REPO = os.path.join(OUT, "repo")
 CONF_DIR = os.path.join(ROOT, "tools/packages")
 APK = os.path.join(ROOT, "target/ports/bin-host/apk")
 KEY = os.environ.get("PALLADIUM_PACKAGE_KEY", os.path.expanduser("~/.config/palladiumos/packages.rsa"))
+# Without the release key (anyone else's build): a key of this build's own,
+# which only the dev system disk made here trusts.
+DEV_KEY = os.path.join(OUT, "dev.rsa")
+KEYS_DIR = os.path.join(OUT, "keys")
 URL = "https://github.com/tre4surehunter9/PalladiumOS"
 
 
@@ -146,11 +153,28 @@ def copy_into(rel, dest_root):
     return True
 
 
+def signing_key():
+    """The release key, or this build's own (made once); and the folder of
+    public keys apk checks packages with."""
+    global KEY
+    os.makedirs(KEYS_DIR, exist_ok=True)
+    shutil.copy(os.path.join(CONF_DIR, "palladiumos.rsa.pub"), KEYS_DIR)
+    if not os.path.exists(KEY):
+        if not os.path.exists(DEV_KEY):
+            subprocess.run(["openssl", "genrsa", "-out", DEV_KEY, "2048"], capture_output=True, check=True)
+        print(f"(no release key at {KEY}: signed with this build's own, {DEV_KEY})")
+        KEY = DEV_KEY
+        subprocess.run(["openssl", "rsa", "-in", DEV_KEY, "-pubout", "-out", os.path.join(KEYS_DIR, "dev.rsa.pub")],
+                       capture_output=True, check=True)
+
+
 def main():
     usr_img = "--usr-img" in sys.argv
-    for need, what in [(APK, "apk (tools/ports/apk.sh)"), (KEY, "the signing key"), (MANIFESTS, "the ports' file lists (tools/build-all.sh --restage)")]:
+    dev_img = "--dev-img" in sys.argv
+    for need, what in [(APK, "apk (tools/ports/apk.sh)"), (MANIFESTS, "the ports' file lists (tools/build-all.sh --restage)")]:
         if not os.path.exists(need):
             die(f"no {what}: {need}")
+    signing_key()
     version = os_version()
     conf = configparser.ConfigParser(interpolation=None, delimiters=("=",))
     conf.optionxform = str
@@ -288,7 +312,7 @@ def main():
     for f in os.listdir(REPO):
         if f.endswith(".apk") and f not in current:
             os.remove(os.path.join(REPO, f))
-    r = subprocess.run([APK, "mkndx", "--keys-dir", CONF_DIR, "--sign-key", KEY, "-o", os.path.join(REPO, "Packages.adb")]
+    r = subprocess.run([APK, "mkndx", "--keys-dir", KEYS_DIR, "--sign-key", KEY, "-o", os.path.join(REPO, "Packages.adb")]
                        + sorted(os.path.join(REPO, f) for f in current), capture_output=True, text=True)
     if r.returncode != 0:
         die(f"index: {r.stderr.strip()}")
@@ -297,48 +321,53 @@ def main():
         if so not in ("ld-linux-x86-64.so.2", "libm.so.6"):
             print(f"  (no package provides {so}, needed by {' '.join(sorted(users))})")
     if usr_img:
-        make_usr_img()
+        make_usr_img(["palladium-desktop"], os.path.join(OUT, "usr.img"), 1024)
+    if dev_img:
+        # Everything (the tests use the X11 desktop too, and their own files).
+        make_usr_img(sorted(groups), os.path.join(OUT, "dev-usr.img"), 256)
 
 
-def make_usr_img():
-    """target/packages/usr.img: palladium-desktop installed by apk (its
-    database in it: /usr/lib/apk, /usr/etc/apk; PalladiumOS links /lib/apk
-    and /etc/apk there)."""
-    root = os.path.join(OUT, "usr-root")
+def make_usr_img(packages, img, room_mib):
+    """IMG: PACKAGES installed by apk into an empty system, with ROOM_MIB
+    free for more (apk's database in it: /usr/lib/apk, /usr/etc/apk;
+    PalladiumOS links /lib/apk and /etc/apk there)."""
+    root = img + ".root"
     shutil.rmtree(root, ignore_errors=True)
-    os.makedirs(os.path.join(root, "etc/apk/keys"))
-    shutil.copy(os.path.join(CONF_DIR, "palladiumos.rsa.pub"), os.path.join(root, "etc/apk/keys"))
+    os.makedirs(os.path.join(root, "etc/apk"))
+    shutil.copytree(KEYS_DIR, os.path.join(root, "etc/apk/keys"))
     # (Without scripts: they'd run in the new system, which has no shell
     # until PalladiumOS boots it. The one there is, mandoc's, is done below.)
     r = subprocess.run(["unshare", "-r", APK, "--root", root, "--initdb", "--no-cache", "--no-scripts", "--repository",
-                        os.path.join(REPO, "Packages.adb"), "add", "palladium-desktop"], capture_output=True, text=True)
+                        os.path.join(REPO, "Packages.adb"), "add"] + packages, capture_output=True, text=True)
     if r.returncode != 0:
-        die(f"installing palladium-desktop: {r.stdout}{r.stderr}")
-    print(r.stdout.strip().splitlines()[-1])
+        die(f"installing {' '.join(packages)}: {r.stdout}{r.stderr}")
     # apk's state with the files it describes, in /usr.
     for state, dest in [("lib/apk", "usr/lib/apk"), ("etc/apk", "usr/etc/apk")]:
         src, dst = os.path.join(root, state), os.path.join(root, dest)
         os.makedirs(dst, exist_ok=True)
         for name in os.listdir(src):
             if name == "keys" and os.path.exists(os.path.join(dst, "keys")):
-                continue  # (apk's package has them)
+                # (apk's package has the release key; this build's own, if
+                # it was signed with one, goes beside it.)
+                for k in os.listdir(os.path.join(src, "keys")):
+                    if not os.path.exists(os.path.join(dst, "keys", k)):
+                        shutil.move(os.path.join(src, "keys", k), os.path.join(dst, "keys", k))
+                continue
             shutil.move(os.path.join(src, name), os.path.join(dst, name))
     usr = os.path.join(root, "usr")
-    makewhatis = os.path.join(usr, "bin/makewhatis")
     if os.path.exists(os.path.join(usr, "bin/mandoc")):
-        subprocess.run([makewhatis, os.path.join(usr, "share/man")], capture_output=True)
+        subprocess.run([os.path.join(usr, "bin/makewhatis"), os.path.join(usr, "share/man")], capture_output=True)
     used = sum(os.lstat(os.path.join(d, f)).st_size for d, _, fs in os.walk(usr) for f in fs) // 1024
     entries = sum(len(fs) + len(ds) for _, ds, fs in os.walk(usr))
-    img = os.path.join(OUT, "usr.img")
     if os.path.exists(img):
         os.remove(img)
-    # Room for packages: 1 GiB more than what's installed (most of the
-    # file is empty: the release ships it compressed), and inodes for them.
+    # Room for packages (most of the file is empty: the release ships it
+    # compressed), and inodes for them.
     subprocess.run(["mke2fs", "-q", "-t", "ext2", "-b", "1024", "-O", "^dir_index,^resize_inode,^ext_attr",
                     "-L", "palladium", "-N", str(entries * 3 + 32768), "-d", usr, "-F", img,
-                    f"{used * 11 // 10 + 1024 * 1024}K"], check=True)
+                    f"{used * 11 // 10 + room_mib * 1024}K"], check=True)
     # (Owned by root, as build.rs's system disk.)
-    cmds = os.path.join(OUT, "usr-img.debugfs")
+    cmds = img + ".debugfs"
     with open(cmds, "w") as f:
         for d, ds, fs in os.walk(usr):
             for n in ds + fs:
@@ -346,7 +375,8 @@ def make_usr_img():
                 f.write(f'sif "{p}" uid 0\nsif "{p}" gid 0\n')
         f.write("sif / uid 0\nsif / gid 0\n")
     subprocess.run(["debugfs", "-w", "-f", cmds, img], capture_output=True, check=True)
-    print(f"{img}: {os.path.getsize(img) // (1 << 20)} MiB, palladium-desktop installed")
+    shutil.rmtree(root, ignore_errors=True)
+    print(f"{img}: {os.path.getsize(img) // (1 << 20)} MiB, {' '.join(packages)} installed")
 
 
 if __name__ == "__main__":

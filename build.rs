@@ -332,10 +332,6 @@ fn ported_programs(root: &std::path::Path) -> Vec<(String, PathBuf)> {
     found
 }
 
-/// The system disk, mounted read-only at /usr: target/sysroot (C headers
-/// and libraries, staged by tools/ports/tcc.sh) as an ext2 image, made
-/// fresh every build so it never mixes with your files on disk.img. An
-/// empty image when there's no sysroot (QEMU always attaches it).
 /// How many files, links and folders are under `dir` (not following links).
 fn count_entries(dir: &std::path::Path) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else { return 0 };
@@ -345,11 +341,28 @@ fn count_entries(dir: &std::path::Path) -> u64 {
         .sum()
 }
 
+/// The system disk (/usr): the packages' (target/packages/dev-usr.img), or
+/// target/sysroot (C headers
+/// and libraries, staged by tools/ports/tcc.sh) as an ext2 image, made
+/// fresh every build so it never mixes with your files on disk.img. An
+/// empty image when there's no sysroot (QEMU always attaches it).
 fn make_system_disk(root: &std::path::Path, target: &std::path::Path) {
     let sysroot = root.join("target/sysroot");
     println!("cargo:rerun-if-changed=target/sysroot");
     let image = target.join("usr.img");
     let _ = fs::remove_file(&image);
+    // The one tools/build-all.sh makes with the packages (every package
+    // installed by apk, which can add, remove and upgrade them), a fresh
+    // copy each build; else (no packages made yet) target/sysroot's files.
+    let packaged = root.join("target/packages/dev-usr.img");
+    println!("cargo:rerun-if-changed=target/packages/dev-usr.img");
+    if packaged.is_file() {
+        let copied = Command::new("cp").arg("--sparse=always").arg(&packaged).arg(&image).status().is_ok_and(|s| s.success());
+        if copied {
+            return;
+        }
+        println!("cargo:warning=couldn't copy {}: the system disk is made from target/sysroot", packaged.display());
+    }
     let empty = target.join("usr-empty");
     let source = if sysroot.is_dir() {
         sysroot.clone()
