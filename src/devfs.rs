@@ -31,6 +31,8 @@ const DEVICES: &[(&str, Device)] = &[
     ("psaux", Device::Mouse),
     ("ptmx", Device::Ptmx),
     ("random", Device::Random),
+    ("rtc", Device::Rtc),
+    ("rtc0", Device::Rtc),
     ("tty", Device::Tty),
     // The console as virtual terminals 0 and 1 (an X server asks for them).
     ("tty0", Device::Console),

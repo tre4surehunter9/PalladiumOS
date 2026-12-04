@@ -864,7 +864,60 @@ impl Shell {
             return;
         }
 
-        if let Some(body) = self.functions.get(&words[0]).cloned() {
+        // `exec CMD ARGS...`: the shell becomes CMD (POSIX); `exec` with
+        // only redirections applies them to the shell itself, for good
+        // (`exec 2>log`).
+        if words[0] == "exec" {
+            let mut i = 1;
+            if words.get(1).map(String::as_str) == Some("--") {
+                i = 2;
+            }
+            match self.apply_redirs(&cmd.redirs) {
+                Ok(saved) => {
+                    crate::keep_fds(saved);
+                    if i >= words.len() {
+                        self.status = 0;
+                        return;
+                    }
+                }
+                Err(()) => {
+                    self.status = 1;
+                    return;
+                }
+            }
+            self.exec_program(&words[i..], &assigns);
+        }
+
+        // `command NAME ARGS...`: NAME as a builtin or program, never a
+        // function (`command -v`/`-V` is the builtin's).
+        let mut words = words;
+        let mut skip_functions = false;
+        if words[0] == "command" {
+            let mut i = 1;
+            let mut query = false;
+            while let Some(a) = words.get(i) {
+                match a.as_str() {
+                    "-p" => {}
+                    "-v" | "-V" => query = true,
+                    "--" => {
+                        i += 1;
+                        break;
+                    }
+                    _ => break,
+                }
+                i += 1;
+            }
+            if !query {
+                if i >= words.len() {
+                    self.status = 0;
+                    return;
+                }
+                words.drain(..i);
+                skip_functions = true;
+            }
+        }
+
+        if let Some(body) = (!skip_functions).then(|| self.functions.get(&words[0]).cloned()).flatten() {
             let saved = match self.apply_redirs(&cmd.redirs) {
                 Ok(saved) => saved,
                 Err(()) => {

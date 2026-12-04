@@ -1,0 +1,5 @@
+# A session: the environment (/etc/environment), resource limits
+# (/etc/security/limits.conf), and the start and end in the system log.
+session required pam_env.so
+session required pam_limits.so
+session required pam_unix.so

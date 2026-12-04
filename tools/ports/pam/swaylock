@@ -1,0 +1,2 @@
+# Screen lockers (swaylock and the like): just your password.
+auth include base-auth

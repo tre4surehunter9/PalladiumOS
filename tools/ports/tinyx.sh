@@ -125,5 +125,8 @@ make -j"$(nproc)" >make.log 2>&1 || { grep -B2 -A6 "error" make.log | tail -40; 
 # On the system disk, with the rest of X (/bin is in the kernel's memory).
 mkdir -p "$SYSROOT/bin"
 rm -f "$BIN/Xfbdev" # (where an earlier version put it)
-install -m 755 -s kdrive/fbdev/Xfbdev "$SYSROOT/bin/Xfbdev"
+# Setuid root, as Xorg's server long was: it needs root for the console,
+# the framebuffer and the input devices, and refuses to start without
+# ("Server must be suid root"), so `startx` works as any user.
+install -m 4755 -s kdrive/fbdev/Xfbdev "$SYSROOT/bin/Xfbdev"
 echo "Xfbdev installed in $SYSROOT/bin"

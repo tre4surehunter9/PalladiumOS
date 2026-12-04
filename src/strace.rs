@@ -405,6 +405,19 @@ pub fn before(num: u64, f: &SyscallFrame) -> Option<String> {
             quoted(&mut line, a, 256, true);
         } else if i == 1 && (n == "write" || n == "pwrite64") {
             quoted(&mut line, a, args[2] as usize, false);
+        } else if i == 1 && matches!(n, "connect" | "bind" | "sendto") && args[2] > 2 && args[2] <= 110 {
+            // A Unix socket's address: {AF_UNIX, "path"} (abstract names
+            // start with "\x00").
+            match unsafe { user_slice(a, args[2]) } {
+                Some(sa) if u16::from_le_bytes([sa[0], sa[1]]) == 1 => {
+                    line.push_str("{AF_UNIX, ");
+                    quoted(&mut line, a + 2, args[2] as usize - 2, sa[2] != 0);
+                    line.push('}');
+                }
+                _ => {
+                    let _ = write!(line, "{:#x}", a);
+                }
+            }
         } else if i == 1 && (n == "read" || n == "pread64") {
             line.push('\u{1}'); // (the data: filled in after)
         } else if (a as i64) < 0 && (a as i64) > -4096 {
@@ -506,6 +519,11 @@ fn errno_name(e: i64) -> &'static str {
         98 => "EADDRINUSE (Address already in use)",
         101 => "ENETUNREACH (Network is unreachable)",
         104 => "ECONNRESET (Connection reset by peer)",
+        106 => "EISCONN (Transport endpoint is already connected)",
+        107 => "ENOTCONN (Transport endpoint is not connected)",
+        108 => "ESHUTDOWN (Cannot send after transport endpoint shutdown)",
+        113 => "EHOSTUNREACH (No route to host)",
+        114 => "EALREADY (Operation already in progress)",
         110 => "ETIMEDOUT (Connection timed out)",
         111 => "ECONNREFUSED (Connection refused)",
         115 => "EINPROGRESS (Operation now in progress)",

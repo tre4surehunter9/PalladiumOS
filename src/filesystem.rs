@@ -196,7 +196,6 @@ pub fn init_default_files() {
     let defaults = [
         // Names for addresses (libc reads this before asking DNS).
         ("/etc/hosts", "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n10.0.2.2\tgateway\n"),
-        ("/etc/xdg/fastfetch/palladium.txt", PALLADIUM_LOGO),
         // The machine's name, read at boot (`hostname NAME` changes it
         // until the next boot; write it here to keep it).
         ("/etc/hostname", "palladium\n"),
@@ -247,6 +246,9 @@ pub fn init_default_files() {
     // fastfetch's system-wide config, also every boot (your own goes in
     // ~/.config/fastfetch/config.jsonc).
     let _ = write_file("/etc/xdg/fastfetch/config.jsonc", FASTFETCH_CONFIG);
+    // Its logo too, every boot: PalladiumOS's (a new version reaches disks
+    // made before it; yours goes in ~/.config/fastfetch).
+    let _ = write_file("/etc/xdg/fastfetch/palladium.txt", PALLADIUM_LOGO);
     init_users();
     add_system_accounts();
     init_sudoers();
@@ -280,8 +282,8 @@ fn init_sudoers() {
 
 /// Accounts that services and programs expect, added to older systems'
 /// files when missing: nobody and nogroup (uid and gid 65534: what slock,
-/// and daemons dropping their privileges, become; no login), and uucp (the
-/// group of /run/lock).
+/// and daemons dropping their privileges, become; no login), greeter
+/// (greetd's login screen), and uucp (the group of /run/lock).
 fn add_system_accounts() {
     let add = |path: &str, name: &str, line: &str| {
         if let Ok(text) = read_file(path) {
@@ -296,9 +298,35 @@ fn add_system_accounts() {
         }
     };
     add("/etc/passwd", "nobody", "nobody:x:65534:65534:nobody:/nonexistent:/bin/false");
-    add("/etc/shadow", "nobody", "nobody:!:0:0:99999:7:::");
+    add("/etc/shadow", "nobody", "nobody:!::0:99999:7:::");
+    // A last-change day of 0 means "must be changed at the next login" (PAM
+    // asks for it): earlier PalladiumOS wrote 0 for every account without
+    // meaning that. Empty instead (no password ageing).
+    if let Ok(text) = read_file("/etc/shadow") {
+        let mut changed = false;
+        let fixed: alloc::string::String = text
+            .lines()
+            .map(|l| {
+                let mut f: alloc::vec::Vec<&str> = l.split(':').collect();
+                if f.len() > 2 && f[2] == "0" {
+                    f[2] = "";
+                    changed = true;
+                }
+                alloc::format!("{}\n", f.join(":"))
+            })
+            .collect();
+        if changed {
+            let _ = write_file("/etc/shadow", &fixed);
+            let _ = chmod("/etc/shadow", 0o600);
+        }
+    }
     add("/etc/group", "uucp", "uucp:x:14:");
     add("/etc/group", "nogroup", "nogroup:x:65534:");
+    // greeter: the account greetd runs its login screen as (locked: no
+    // login of its own), in the video and input groups' place for now.
+    add("/etc/passwd", "greeter", "greeter:x:102:102:greetd's greeter:/var/lib/greetd:/bin/sh");
+    add("/etc/shadow", "greeter", "greeter:!::0:99999:7:::");
+    add("/etc/group", "greeter", "greeter:x:102:");
 }
 
 /// Set the owner of a file (kernel helper; no permission checks).
@@ -319,7 +347,8 @@ fn init_users() {
     // (uucp: the group of /run/lock, as Linux systems have it.)
     let _ = write_file("/etc/group", "root:x:0:\nwheel:x:10:root,user\nuucp:x:14:\nuser:x:1000:\n");
     // Empty password fields: log in without a password (set one with passwd).
-    let _ = write_file("/etc/shadow", "root::0:0:99999:7:::\nuser::0:0:99999:7:::\n");
+    // (No last-change day: no password ageing.)
+    let _ = write_file("/etc/shadow", "root:::0:99999:7:::\nuser:::0:99999:7:::\n");
     let _ = chmod("/etc/shadow", 0o600);
     let _ = make_dir("/root");
     let _ = chmod("/root", 0o700);

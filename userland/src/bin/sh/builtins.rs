@@ -10,7 +10,7 @@ use crate::shell::{Shell, Var};
 use crate::shell_status;
 
 pub const BUILTINS: &[&str] = &[
-    ".", ":", "[", "alias", "bg", "break", "cd", "continue", "eval", "exit", "export", "false", "fg", "help", "jobs",
+    ".", ":", "[", "alias", "bg", "break", "cd", "command", "continue", "eval", "exec", "exit", "export", "false", "fg", "help", "jobs",
     "kill", "local", "pwd", "read", "return", "run", "script", "set", "shift", "source", "test", "trap", "true", "type",
     "unalias", "unset", "wait",
 ];
@@ -278,6 +278,43 @@ impl Shell {
                     }
                 }
             }
+            // command -v / -V NAME...: what each name is (POSIX). (command
+            // NAME ARGS, which runs it skipping functions, is in run_simple.)
+            "command" => {
+                let mut i = 1;
+                let mut verbose = false;
+                while let Some(a) = arg(i) {
+                    match a {
+                        "-p" | "-v" => {}
+                        "-V" => verbose = true,
+                        "--" => {
+                            i += 1;
+                            break;
+                        }
+                        _ => break,
+                    }
+                    i += 1;
+                }
+                let mut status = 0;
+                for name in &args[i..] {
+                    let alias = crate::parse::ALIASES.with(|t| t.get(name.as_str()).cloned());
+                    if let Some(v) = alias {
+                        if verbose { println!("{} is an alias for {}", name, v) } else { println!("alias {}='{}'", name, v) }
+                    } else if self.functions.contains_key(name.as_str()) {
+                        if verbose { println!("{} is a function", name) } else { println!("{}", name) }
+                    } else if is_builtin(name) {
+                        if verbose { println!("{} is a shell builtin", name) } else { println!("{}", name) }
+                    } else if let Some(path) = self.find_program(name) {
+                        if verbose { println!("{} is {}", name, path) } else { println!("{}", path) }
+                    } else {
+                        if verbose {
+                            eprintln!("sh: command: {}: not found", name);
+                        }
+                        status = 1;
+                    }
+                }
+                status
+            }
             "type" => {
                 let mut status = 0;
                 for name in &args[1..] {
@@ -495,8 +532,10 @@ struct Test<'a> {
     i: usize,
 }
 
-const BINARY: &[&str] = &["=", "==", "!=", "-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
-const UNARY: &[&str] = &["-e", "-f", "-d", "-c", "-s", "-r", "-w", "-x", "-z", "-n", "-L", "-h"];
+const BINARY: &[&str] = &["=", "==", "!=", "<", ">", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-nt", "-ot", "-ef"];
+const UNARY: &[&str] = &[
+    "-e", "-f", "-d", "-c", "-b", "-p", "-S", "-s", "-r", "-w", "-x", "-z", "-n", "-L", "-h", "-u", "-g", "-k", "-O", "-G", "-t",
+];
 
 impl<'a> Test<'a> {
     fn peek(&self, n: usize) -> Option<&'a str> {
@@ -569,12 +608,22 @@ fn unary(op: &str, s: &str) -> bool {
         "-n" => !s.is_empty(),
         "-L" | "-h" => lstat(s).is_ok_and(|st| st.is_symlink()),
         "-x" => access(s, X_OK) == 0,
+        // -t FD: a terminal.
+        "-t" => s.trim().parse::<i32>().is_ok_and(isatty),
         _ => match stat(s) {
             Err(_) => false,
             Ok(st) => match op {
                 "-f" => st.is_file(),
                 "-d" => st.is_dir(),
                 "-c" => st.st_mode & S_IFMT == S_IFCHR, // character device (/dev/null...)
+                "-b" => st.st_mode & S_IFMT == 0o060000, // block device
+                "-p" => st.st_mode & S_IFMT == S_IFIFO,  // named pipe
+                "-S" => st.st_mode & S_IFMT == S_IFSOCK, // socket
+                "-u" => st.st_mode & 0o4000 != 0,        // setuid
+                "-g" => st.st_mode & 0o2000 != 0,        // setgid
+                "-k" => st.st_mode & 0o1000 != 0,        // sticky
+                "-O" => st.st_uid == geteuid(),
+                "-G" => st.st_gid == getegid() || getgroups().contains(&st.st_gid),
                 "-s" => st.st_size > 0,
                 "-r" => access(s, R_OK) == 0,
                 "-w" => access(s, W_OK) == 0,
@@ -588,6 +637,27 @@ fn binary(a: &str, op: &str, b: &str) -> Result<bool, String> {
     match op {
         "=" | "==" => return Ok(a == b),
         "!=" => return Ok(a != b),
+        "<" => return Ok(a < b),
+        ">" => return Ok(a > b),
+        // Files: newer than, older than (a missing one is older than any),
+        // the same file (device and inode).
+        "-nt" | "-ot" | "-ef" => {
+            let (sa, sb) = (stat(a).ok(), stat(b).ok());
+            let time = |st: &Stat| (st.st_mtime, st.st_mtime_nsec);
+            return Ok(match op {
+                "-nt" => match (&sa, &sb) {
+                    (Some(x), Some(y)) => time(x) > time(y),
+                    (Some(_), None) => true,
+                    _ => false,
+                },
+                "-ot" => match (&sa, &sb) {
+                    (Some(x), Some(y)) => time(x) < time(y),
+                    (None, Some(_)) => true,
+                    _ => false,
+                },
+                _ => matches!((&sa, &sb), (Some(x), Some(y)) if x.st_dev == y.st_dev && x.st_ino == y.st_ino),
+            });
+        }
         _ => {}
     }
     let parse = |s: &str| s.trim().parse::<i64>().map_err(|_| alloc::format!("{}: integer expression expected", s));

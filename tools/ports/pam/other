@@ -1,0 +1,6 @@
+# Services without a file of their own in /etc/pam.d or /usr/lib/pam.d:
+# nothing is allowed.
+auth     required pam_deny.so
+account  required pam_deny.so
+password required pam_deny.so
+session  required pam_deny.so

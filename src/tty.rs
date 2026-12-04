@@ -461,6 +461,21 @@ impl Tty {
                 DecodedKey::RawKey(KeyCode::Delete) => b"\x1b[3~",
                 DecodedKey::RawKey(KeyCode::PageUp) => b"\x1b[5~",
                 DecodedKey::RawKey(KeyCode::PageDown) => b"\x1b[6~",
+                DecodedKey::RawKey(KeyCode::Insert) => b"\x1b[2~",
+                // Function keys, as xterm sends them (what terminal
+                // programs and their libraries read).
+                DecodedKey::RawKey(KeyCode::F1) => b"\x1bOP",
+                DecodedKey::RawKey(KeyCode::F2) => b"\x1bOQ",
+                DecodedKey::RawKey(KeyCode::F3) => b"\x1bOR",
+                DecodedKey::RawKey(KeyCode::F4) => b"\x1bOS",
+                DecodedKey::RawKey(KeyCode::F5) => b"\x1b[15~",
+                DecodedKey::RawKey(KeyCode::F6) => b"\x1b[17~",
+                DecodedKey::RawKey(KeyCode::F7) => b"\x1b[18~",
+                DecodedKey::RawKey(KeyCode::F8) => b"\x1b[19~",
+                DecodedKey::RawKey(KeyCode::F9) => b"\x1b[20~",
+                DecodedKey::RawKey(KeyCode::F10) => b"\x1b[21~",
+                DecodedKey::RawKey(KeyCode::F11) => b"\x1b[23~",
+                DecodedKey::RawKey(KeyCode::F12) => b"\x1b[24~",
                 _ => return,
             };
             self.ready.extend(bytes);

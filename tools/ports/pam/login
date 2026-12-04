@@ -1,0 +1,5 @@
+# Logging in (and display managers that call themselves login).
+auth     include base-auth
+account  include base-account
+password include base-password
+session  include base-session

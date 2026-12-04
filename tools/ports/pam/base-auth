@@ -1,0 +1,6 @@
+# Checking who you are: your password, from /etc/shadow (pam_unix).
+# nullok: accounts without a password (PalladiumOS's, until `passwd`) get in
+# with an empty one, as at the console.
+auth required pam_env.so
+auth required pam_nologin.so successok
+auth required pam_unix.so nullok

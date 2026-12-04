@@ -12,6 +12,26 @@ supervisor=supervise-daemon
 respawn_delay=1
 respawn_max=0
 
+# When greetd is the display manager, the console's login is its: this one
+# steps aside (two logins on one console would split the keyboard).
+console_is_greetd() {
+	[ -e /etc/runlevels/default/display ] &&
+		grep -q '^DISPLAY_MANAGER="*greetd' /etc/conf.d/display 2>/dev/null
+}
+
+start() {
+	if console_is_greetd; then
+		einfo "The console's login is greetd's (DISPLAY_MANAGER in /etc/conf.d/display)"
+		return 0
+	fi
+	default_start
+}
+
+stop() {
+	console_is_greetd && return 0
+	default_stop
+}
+
 depend() {
 	# Last, after every other service (local too), so their messages come
 	# before its prompt, not over it.

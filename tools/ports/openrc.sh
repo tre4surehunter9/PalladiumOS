@@ -105,7 +105,7 @@ install -m 644 "$ROOT/tools/ports/openrc/fstab" "$E/fstab"
 # The runlevels: only what works here (no udev, modules, fsck, swap: the
 # kernel mounts everything itself).
 rm -rf "$E/runlevels" && mkdir -p "$E/runlevels/sysinit" "$E/runlevels/boot" "$E/runlevels/default" "$E/runlevels/shutdown"
-for s in hostname localmount bootmisc syslog klogd; do ln -s "/etc/init.d/$s" "$E/runlevels/boot/$s"; done
+for s in hostname hwclock localmount bootmisc syslog klogd; do ln -s "/etc/init.d/$s" "$E/runlevels/boot/$s"; done
 for s in palladium-login local; do ln -s "/etc/init.d/$s" "$E/runlevels/default/$s"; done
 ln -s /etc/init.d/killprocs "$E/runlevels/shutdown/killprocs"
 install -m 755 "$ROOT/tools/ports/openrc/openrc-setup" "$SYSROOT/sbin/openrc-setup"

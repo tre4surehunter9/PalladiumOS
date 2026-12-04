@@ -1,0 +1,6 @@
+# Settings for the hardware clock (/etc/init.d/hwclock, OpenRC's own): the
+# CMOS clock keeps UTC, and the time (set by ntpd or `date -s`) is saved in
+# it at shutdown, so it's still right after a reboot.
+clock="UTC"
+clock_systohc="YES"
+clock_args=""

@@ -38,7 +38,7 @@ pub struct Pipe {
 
 impl Pipe {
     /// Key processes block on while waiting for this pipe.
-    fn key(self: &Arc<Self>) -> u64 {
+    pub fn key(self: &Arc<Self>) -> u64 {
         Arc::as_ptr(self) as u64
     }
 }

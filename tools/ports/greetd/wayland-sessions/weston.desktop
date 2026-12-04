@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Weston
+Comment=Wayland: Weston's desktop (X programs run in it too)
+Exec=startweston
+Type=Application

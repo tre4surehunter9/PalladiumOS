@@ -59,6 +59,16 @@ pub fn print_wrapped<'a>(words: impl Iterator<Item = &'a str>) {
         println!("{}", line);
     }
 }
+/// Keep redirections for good (exec): close the saved copies instead of
+/// putting them back.
+pub fn keep_fds(saved: Vec<(i32, isize)>) {
+    for (_, copy) in saved {
+        if copy >= 0 {
+            close(copy as i32);
+        }
+    }
+}
+
 pub fn restore_fds(saved: Vec<(i32, isize)>) {
     for (fd, copy) in saved.into_iter().rev() {
         if copy >= 0 {

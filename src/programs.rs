@@ -20,8 +20,9 @@ pub const BUSYBOX_PREFERRED: &[&str] =
     &["cp", "date", "env", "grep", "head", "mv", "readlink", "sort", "tail", "touch", "uniq"];
 
 /// BusyBox tools PalladiumOS has no version of, linked into /bin by name
-/// (for OpenRC's services: crontab for crond's jobs, logger to syslog).
-pub const BUSYBOX_LINKED: &[&str] = &["crontab", "logger"];
+/// (for OpenRC's services: crontab for crond's jobs, logger to syslog,
+/// hwclock for the CMOS clock).
+pub const BUSYBOX_LINKED: &[&str] = &["crontab", "logger", "hwclock"];
 
 /// Where PalladiumOS's own versions of BUSYBOX_PREFERRED tools go.
 pub const REPLACED_DIR: &str = "/bin/palladium";

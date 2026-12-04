@@ -3,6 +3,9 @@
 #   xdm     XDM's login screen: your account and password, then your X
 #           session (~/.xsession, or IceWM). Lock it with IceWM's Lock
 #           Workstation (slock).
+#   greetd  greetd: a login on the console, then the session you pick
+#           (X: IceWM, fvwm95; Wayland: Weston...), with PAM. Its settings:
+#           /etc/greetd/config.toml.
 #   x11     X with IceWM for DISPLAY_USER, no login (startx)
 #   weston  Weston (Wayland) for DISPLAY_USER, no login (startweston)
 DISPLAY_MANAGER="xdm"

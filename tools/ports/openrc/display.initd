@@ -27,6 +27,10 @@ case "${DISPLAY_MANAGER:-xdm}" in
 		command="/bin/su"
 		command_args="- ${DISPLAY_USER:-user} -c startweston"
 		;;
+	greetd)
+		command="/usr/sbin/greetd"
+		command_args="--config /etc/greetd/config.toml"
+		;;
 esac
 
 depend() {
@@ -46,6 +50,19 @@ start_pre() {
 			checkpath -d -m 0700 /var/lib/xdm
 			checkpath -d -m 0755 /var/log
 			;;
+		greetd)
+			if [ ! -x /usr/sbin/greetd ]; then
+				eerror "greetd isn't installed (tools/ports/greetd.sh)"
+				return 1
+			fi
+			if [ ! -e /etc/greetd/config.toml ]; then
+				mkdir -p /etc/greetd && cp /usr/share/greetd/config.toml /etc/greetd/config.toml
+			fi
+			checkpath -d -m 0755 -o greeter:greeter /var/lib/greetd
+			# (tuigreet remembers the last account and session here.)
+			checkpath -d -m 0755 /var/cache
+			checkpath -d -m 0755 -o greeter:greeter /var/cache/tuigreet
+			;;
 		x11 | weston)
 			if ! grep -q "^${DISPLAY_USER:-user}:" /etc/passwd; then
 				eerror "No account ${DISPLAY_USER:-user} (DISPLAY_USER in /etc/conf.d/display)"
@@ -53,7 +70,7 @@ start_pre() {
 			fi
 			;;
 		*)
-			eerror "DISPLAY_MANAGER in /etc/conf.d/display: xdm, x11 or weston"
+			eerror "DISPLAY_MANAGER in /etc/conf.d/display: xdm, greetd, x11 or weston"
 			return 1
 			;;
 	esac

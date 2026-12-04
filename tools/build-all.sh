@@ -9,7 +9,7 @@
 #   tools/build-all.sh --run       ...then `cargo run`
 #
 # The order matters: ports on ncurses (xterm), OpenSSL and zlib (links),
-# libcurl (curl) or pylibs come after them, and mandoc comes last (it takes
+# libcurl (curl), pylibs or PAM (pam) come after them, and mandoc comes last (it takes
 # the manual pages of the ports already built).
 #
 # A port is up to date when its outputs exist and nothing it was built
@@ -21,7 +21,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-ALL_PORTS="lua dash tcc micropython busybox dropbear fonts tinyx x11-clients fvwm95 x11-apps xterm links tcltk vim xfm fastfetch cxx icewm sdl games doom dosbox nes sudo mpg123 vorbis sox mesa weston openrc bash less nano htop tmux zip micro curl git pylibs python xdm mandoc"
+ALL_PORTS="lua dash tcc micropython busybox dropbear fonts tinyx x11-clients fvwm95 x11-apps xterm links tcltk vim xfm fastfetch cxx icewm sdl games doom dosbox nes sudo mpg123 vorbis sox mesa weston openrc pam greetd bash less nano htop tmux zip micro curl git pylibs python xdm mandoc"
 STAMPS=target/ports/stamps
 
 # What each port produces (relative to target/).
@@ -47,6 +47,8 @@ outputs() {
         mpg123) echo "sysroot/bin/mpg123 sysroot/bin/out123" ;;
         sudo) echo "sysroot/bin/sudo sysroot/bin/visudo" ;;
         mesa) echo "ports/mesa/lib/libGL.a sysroot/bin/glxgears sysroot/bin/glxinfo" ;;
+        pam) echo "sysroot/lib/libpam.so.0 sysroot/lib/security/pam_unix.so sysroot/sbin/unix_chkpwd sysroot/lib/pam.d/login" ;;
+        greetd) echo "sysroot/sbin/greetd sysroot/bin/tuigreet sysroot/share/greetd/config.toml" ;;
         openrc) echo "sysroot/sbin/openrc-init sysroot/sbin/openrc-setup sysroot/libexec/rc/sh/init.sh sysroot/share/openrc/etc/init.d/palladium-login" ;;
         bash) echo "sysroot/bin/bash" ;;
         less) echo "sysroot/bin/less" ;;

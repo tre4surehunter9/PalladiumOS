@@ -122,6 +122,11 @@ pub struct UnixSocket {
     nonblocking: AtomicBool,
     creds: Creds,
     pub id: u64,
+    /// shutdown() of a datagram socket: no more receiving (end-of-file
+    /// once its queue is empty), no more sending (EPIPE). (A stream's are
+    /// its pipes, closed.)
+    shut_rd: AtomicBool,
+    shut_wr: AtomicBool,
 }
 
 fn key_for(name: &Name, must_exist: bool) -> Result<Key, i64> {
@@ -158,6 +163,8 @@ impl UnixSocket {
             nonblocking: AtomicBool::new(nonblocking),
             creds: my_creds(),
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            shut_rd: AtomicBool::new(false),
+            shut_wr: AtomicBool::new(false),
         }
     }
 
@@ -192,7 +199,7 @@ impl UnixSocket {
         }
     }
 
-    fn wait_key(&self) -> u64 {
+    pub fn wait_key(&self) -> u64 {
         self as *const UnixSocket as u64
     }
 
@@ -380,6 +387,9 @@ impl UnixSocket {
                     return Ok((n, from, fds));
                 }
             }
+            if self.shut_rd.load(Ordering::SeqCst) {
+                return Ok((0, None, Vec::new())); // shut down for reading
+            }
             if self.nonblocking_for(flags) {
                 return Err(EAGAIN);
             }
@@ -438,6 +448,9 @@ impl UnixSocket {
             }
             return if n < 0 { Err(-n) } else { Ok(n as usize) };
         }
+        if self.shut_wr.load(Ordering::SeqCst) {
+            return Err(crate::syscall::EPIPE); // shut down for writing
+        }
         let (dest, from) = {
             let state = self.state.lock();
             let State::Dgram { name, peer, .. } = &*state else { return Err(EINVAL) };
@@ -465,14 +478,32 @@ impl UnixSocket {
     /// shutdown(how): 0 stop reading, 1 stop writing (the other end sees
     /// end-of-file), 2 both.
     pub fn shutdown(&self, how: u64) -> Result<(), i64> {
+        if how > 2 {
+            return Err(EINVAL);
+        }
         let mut state = self.state.lock();
-        let State::Stream { rx, tx, .. } = &mut *state else { return Err(ENOTCONN) };
-        if how == 0 || how == 2 {
-            *rx = None;
+        match &mut *state {
+            State::Stream { rx, tx, .. } => {
+                if how == 0 || how == 2 {
+                    *rx = None;
+                }
+                if how == 1 || how == 2 {
+                    *tx = None;
+                }
+            }
+            // Datagram sockets (a socketpair's too: greetd shuts its down)
+            // and unconnected ones: their own flags, as Linux's.
+            _ => {
+                if how == 0 || how == 2 {
+                    self.shut_rd.store(true, Ordering::SeqCst);
+                }
+                if how == 1 || how == 2 {
+                    self.shut_wr.store(true, Ordering::SeqCst);
+                }
+            }
         }
-        if how == 1 || how == 2 {
-            *tx = None;
-        }
+        drop(state);
+        process::wake(self.wait_key()); // (a reader waiting sees end-of-file)
         Ok(())
     }
 
@@ -509,7 +540,7 @@ impl UnixSocket {
                 (data || eof, room && !gone, eof && gone)
             }
             State::Listening { queue, .. } => (!queue.is_empty(), false, false),
-            State::Dgram { inbox, .. } => (!inbox.is_empty(), true, false),
+            State::Dgram { inbox, .. } => (!inbox.is_empty() || self.shut_rd.load(Ordering::SeqCst), !self.shut_wr.load(Ordering::SeqCst), false),
             State::Fresh { .. } => (false, false, false),
         }
     }

@@ -126,7 +126,7 @@ impl ProcFs {
             FILE_NR => file_nr(),
             INPUT_DEVICES => crate::evdev::proc_devices(),
             // The filesystems the kernel has ("nodev": no disk under it).
-            24 => String::from("nodev\tsysfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\ttmpfs\nnodev\tmemfs\nnodev\t9p\n\text2\n"),
+            24 => String::from("nodev\tsysfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\ttmpfs\nnodev\tmemfs\nnodev\t9p\n\text2\n\txfs\n"),
             16 => net_route(),
             _ => return Err(EINVAL),
         })

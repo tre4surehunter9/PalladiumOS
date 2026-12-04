@@ -1,0 +1,5 @@
+# greetd, the login daemon (its greeters log you in through it).
+auth     include base-auth
+account  include base-account
+password include base-password
+session  include base-session

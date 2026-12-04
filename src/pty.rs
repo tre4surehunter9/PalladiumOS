@@ -153,7 +153,7 @@ static PTYS: Mutex<BTreeMap<u32, Weak<Pty>>> = Mutex::new(BTreeMap::new());
 
 impl Pty {
     /// What processes waiting on this terminal block on.
-    fn key(&self) -> u64 {
+    pub fn key(&self) -> u64 {
         self as *const Pty as u64
     }
 
@@ -720,6 +720,11 @@ const TCGETS: u64 = 0x5401;
 const TCSETS: u64 = 0x5402;
 const TCSETSW: u64 = 0x5403;
 const TCSETSF: u64 = 0x5404;
+/// The struct termios2 forms: the same, then two speeds (8 more bytes).
+const TCGETS2: u64 = 0x802C_542A;
+const TCSETS2: u64 = 0x402C_542B;
+const TCSETSW2: u64 = 0x402C_542C;
+const TCSETSF2: u64 = 0x402C_542D;
 const TCSBRK: u64 = 0x5409;
 const TCXONC: u64 = 0x540A;
 const TCFLSH: u64 = 0x540B;
@@ -753,16 +758,21 @@ fn write_i32(arg: u64, v: i32) -> Result<i64, i64> {
 pub fn ioctl(end: &End, request: u64, arg: u64) -> i64 {
     let pty = &end.pty;
     let r: Result<i64, i64> = (|| match request {
-        TCGETS => {
-            let out = unsafe { user_slice_mut(arg, TERMIOS_SIZE as u64) }.ok_or(EFAULT)?;
-            out.copy_from_slice(&pty.state.lock().termios.to_bytes());
+        TCGETS | TCGETS2 => {
+            let size = if request == TCGETS2 { TERMIOS_SIZE + 8 } else { TERMIOS_SIZE };
+            let out = unsafe { user_slice_mut(arg, size as u64) }.ok_or(EFAULT)?;
+            out[..TERMIOS_SIZE].copy_from_slice(&pty.state.lock().termios.to_bytes());
+            if request == TCGETS2 {
+                out[36..40].copy_from_slice(&38400u32.to_le_bytes());
+                out[40..44].copy_from_slice(&38400u32.to_le_bytes());
+            }
             Ok(0)
         }
-        TCSETS | TCSETSW | TCSETSF => {
+        TCSETS | TCSETSW | TCSETSF | TCSETS2 | TCSETSW2 | TCSETSF2 => {
             let input = unsafe { user_slice(arg, TERMIOS_SIZE as u64) }.ok_or(EFAULT)?;
             let t = Termios::from_bytes(input);
             let mut s = pty.state.lock();
-            if request == TCSETSF {
+            if request == TCSETSF || request == TCSETSF2 {
                 s.line.clear();
                 s.lines.clear();
                 s.raw.clear();

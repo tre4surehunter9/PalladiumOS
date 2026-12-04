@@ -1,0 +1,15 @@
+# greetd's settings on PalladiumOS (/etc/greetd/config.toml; this file's
+# template is /usr/share/greetd/config.toml).
+[terminal]
+# The console (PalladiumOS has one screen).
+vt = 1
+
+[default_session]
+# The greeter: tuigreet. Your account and password, and F3 to pick the
+# session (X: /usr/share/xsessions, Wayland: /usr/share/wayland-sessions;
+# the last one picked is picked again; the account is always asked for:
+# remembering it would log accounts without a password straight in).
+# Without a session picked: a shell.
+# (agreety, greetd's plain greeter: "agreety --cmd /bin/sh".)
+command = "tuigreet --time --asterisks --remember-session --greeting 'Welcome to PalladiumOS' --sessions /usr/share/wayland-sessions --xsessions /usr/share/xsessions --no-xsession-wrapper --cmd /bin/sh"
+user = "greeter"

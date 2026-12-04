@@ -673,6 +673,7 @@ pub fn schedule() {
             let arrived = crate::task::keyboard::arrivals();
             if KEYS_SEEN.swap(arrived, Ordering::SeqCst) != arrived {
                 woken.extend([CONSOLE_KEY, POLL_KEY]);
+                WAKE_COUNTS[wake_slot(CONSOLE_KEY)].fetch_add(1, Ordering::Relaxed); // (for epoll's edges)
                 if let Some(mut owners) = SIGIO_INPUT.try_lock() {
                     owners.retain(|&pid| signal_locked(&mut table, pid, SIGIO));
                 }
@@ -1815,15 +1816,20 @@ fn run_program_inner(bytes: &[u8], argv: &[&str], envp: &[&str], init: bool) -> 
     FOREGROUND.store(pid, Ordering::SeqCst);
 
     let mut status = None;
-    // Reap the program, then any orphans it left behind (they were handed
-    // to the kernel), until none on the console remain. (Sessions on other
-    // terminals, like virtio-console's login, are the kernel's children
-    // too: they go on, and are reaped here when they end.)
+    // The program's session (it leads it). What it leaves behind in it is
+    // waited for; daemons that started sessions of their own (setsid:
+    // syslogd, dropbear without -F) are detached from the console, as on
+    // Linux: they go on, and neither get its hangup nor keep it waiting.
+    let session = pid;
+    // Reap the program, then any orphans it left behind in its session
+    // (they were handed to the kernel), until none remain. (Sessions on
+    // other terminals, like virtio-console's login, are the kernel's
+    // children too: they go on, and are reaped here when they end.)
     loop {
         if status.is_some() {
             let others = OTHER_SESSIONS.lock().clone();
             let table = TABLE.lock();
-            if !table.values().any(|p| p.ppid == 0 && p.pid != 0 && !on_other_terminal(p, &others)) {
+            if !table.values().any(|p| p.ppid == 0 && p.pid != 0 && p.sid == session && !on_other_terminal(p, &others)) {
                 break;
             }
         }
@@ -1835,7 +1841,8 @@ fn run_program_inner(bytes: &[u8], argv: &[&str], envp: &[&str], init: bool) -> 
                 // (Not the sessions on other terminals: virtio-console's.)
                 let others = OTHER_SESSIONS.lock().clone();
                 let mut table = TABLE.lock();
-                let left: Vec<u64> = table.values().filter(|q| q.pid != 0 && !on_other_terminal(q, &others)).map(|q| q.pid).collect();
+                let left: Vec<u64> =
+                    table.values().filter(|q| q.pid != 0 && q.sid == session && !on_other_terminal(q, &others)).map(|q| q.pid).collect();
                 for p in left {
                     signal_locked(&mut table, p, SIGHUP);
                 }
@@ -1844,6 +1851,9 @@ fn run_program_inner(bytes: &[u8], argv: &[&str], envp: &[&str], init: bool) -> 
             Err(_) => break, // ECHILD: no children left
         }
     }
+    // Detached orphans that have ended since (a daemon that was stopped):
+    // reaped now, not left as zombies.
+    while let Ok(Some(_)) = wait(-1, true) {}
     FOREGROUND.store(0, Ordering::SeqCst);
     // A program may leave the console in raw mode or with odd colors.
     crate::tty::reset_mode();
@@ -3316,8 +3326,23 @@ pub const POLL_KEY: u64 = 0x7E7E_0000_504F_4C4C;
 /// when keys arrive (the keyboard interrupt itself can't take locks).
 pub const CONSOLE_KEY: u64 = 0x7E7E_0000_434F_4E53;
 
+/// How many times each key (by a hash: two keys may share a count) was
+/// woken: edge-triggered epoll reports a ready fd again only after its
+/// object had something happen.
+static WAKE_COUNTS: [AtomicU64; 256] = [const { AtomicU64::new(0) }; 256];
+
+fn wake_slot(key: u64) -> usize {
+    ((key ^ (key >> 13) ^ (key >> 29)) % 256) as usize
+}
+
+/// How many times `key` (or another sharing its count) has been woken.
+pub fn wake_count(key: u64) -> u64 {
+    WAKE_COUNTS[wake_slot(key)].load(Ordering::Relaxed)
+}
+
 /// Wake every process blocked on `key` (and everyone in poll or select).
 pub fn wake(key: u64) {
+    WAKE_COUNTS[wake_slot(key)].fetch_add(1, Ordering::Relaxed);
     let mut queue = WAKE_QUEUE.lock();
     for k in [key, POLL_KEY] {
         if !queue.contains(&k) {

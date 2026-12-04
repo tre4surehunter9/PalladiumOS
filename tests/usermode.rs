@@ -2719,8 +2719,17 @@ fn the_date_can_be_set() {
     assert_ne!(sh("su user -c \"busybox date -s '2001-01-01 00:00:00'\" > /dev/null 2>&1"), 0);
     assert_eq!(sh("busybox date -u +%Y > /tmp/date2"), 0);
     assert_eq!(file("/tmp/date2").trim(), "2031");
+    // hwclock: the CMOS clock written (/dev/rtc0's RTC_SET_TIME) and read
+    // back (RTC_RD_TIME).
+    let cmos = palladiumos::rtc::cmos_unix();
+    assert_eq!(sh("busybox hwclock -w -u && busybox hwclock -r -u > /tmp/hw1"), 0);
+    assert!(file("/tmp/hw1").contains("2031"), "{}", file("/tmp/hw1"));
+    assert!((palladiumos::rtc::cmos_unix() - 1_935_817_689).abs() < 300, "{}", palladiumos::rtc::cmos_unix());
+    assert_ne!(sh("su user -c 'busybox hwclock -w -u' 2> /dev/null"), 0, "only root sets it");
+    palladiumos::rtc::write_cmos(cmos + (palladiumos::rtc::now_ns() / 1_000_000_000) as i64 - 1_935_817_689);
     palladiumos::rtc::set_ns(saved);
     assert!(palladiumos::rtc::now_ns() / 1_000_000_000 < 1_900_000_000);
+    assert!((palladiumos::rtc::cmos_unix() - (saved / 1_000_000_000) as i64).abs() < 300, "the CMOS clock put back");
     assert!(only_kernel_left(), "{:?}", process::list());
 }
 
@@ -2731,15 +2740,117 @@ fn syslogd_takes_messages_on_dev_log() {
     // syslog(2) (klogctl).
     let _ = filesystem::make_dir("/tmp");
     let _ = filesystem::remove("/tmp/msgs");
-    let status = sh("echo start > /tmp/steps; busybox timeout 20 busybox syslogd -n -O /tmp/msgs & echo bg >> /tmp/steps; \
+    // (syslogd as a daemon, in a session of its own: the kernel doesn't
+    // wait for it when the shell ends, as it once did, forever.)
+    let status = sh("echo start > /tmp/steps; busybox syslogd -O /tmp/msgs; echo started $? >> /tmp/steps; \
         i=0; while ! busybox test -S /dev/log && [ $i -lt 50 ]; do busybox sleep 0.1; i=$((i+1)); done; echo waited $i >> /tmp/steps; \
-        busybox timeout 5 busybox logger -t probe 'hello syslog'; echo logged $? >> /tmp/steps; busybox sleep 1; \
-        busybox pkill syslogd; echo killed >> /tmp/steps; wait; echo done >> /tmp/steps");
+        busybox logger -t probe 'hello syslog'; echo logged $? >> /tmp/steps; busybox sleep 1; echo done >> /tmp/steps");
     assert_eq!(status, 0, "{}", file("/tmp/steps"));
     let msgs = file("/tmp/msgs");
     assert!(msgs.contains("probe: hello syslog"), "{}", msgs);
-    assert_eq!(sh("rm -f /dev/log; busybox timeout 10 busybox dmesg > /tmp/dmesg.out; echo dmesg $? >> /tmp/steps"), 0, "{}", file("/tmp/steps"));
+    // The daemon is still running, detached; stopping it leaves no zombie
+    // once the next program the kernel runs has ended.
+    let daemon = process::list().iter().find(|p| p.0 != 0 && p.1 == 0).map(|p| p.0);
+    let daemon = daemon.unwrap_or_else(|| panic!("the daemon runs on: {:?}", process::list()));
+    assert_eq!(sh(&alloc::format!("kill {}; busybox sleep 0.3", daemon)), 0);
+    assert_eq!(sh("rm -f /dev/log; busybox dmesg > /tmp/dmesg.out"), 0);
     assert!(filesystem::read_file("/dev/log").is_err(), "removed");
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn sh_command_builtin_and_test_operators() {
+    // command -v (where a name comes from; nothing for unknown ones),
+    // command NAME (skips functions), and test's file and string operators.
+    let _ = filesystem::make_dir("/tmp");
+    assert_eq!(sh("command -v ls > /tmp/cv1; command -v cd >> /tmp/cv1; command -v no-such-prog >> /tmp/cv1; echo $? >> /tmp/cv1"), 0);
+    assert_eq!(file("/tmp/cv1"), "/bin/ls\ncd\n1\n");
+    assert_eq!(sh("ls() { echo function; }; ls > /tmp/cv2; command ls /bin/sh >> /tmp/cv2; command -V ls >> /tmp/cv2"), 0);
+    assert_eq!(file("/tmp/cv2"), "function\n/bin/sh\nls is a function\n");
+    assert_eq!(sh("command > /dev/null"), 0);
+    // exec: the shell becomes the program (what follows never runs);
+    // exec with only redirections redirects the shell itself.
+    assert_eq!(sh("exec echo replaced > /tmp/ex1; echo not-reached > /tmp/ex1"), 0);
+    assert_eq!(file("/tmp/ex1"), "replaced\n");
+    assert_eq!(sh("exec > /tmp/ex2; echo one; echo two"), 0);
+    assert_eq!(file("/tmp/ex2"), "one\ntwo\n");
+    assert_eq!(sh("exec no-such-program-here 2> /dev/null"), 127);
+    let checks = [
+        ("busybox mkfifo /tmp/tp; test -p /tmp/tp", 0),
+        ("test -p /bin/sh", 1),
+        ("test -u /bin/su && test -k /tmp && ! test -g /bin/sh", 0),
+        ("test -O /tmp/tp && test -G /tmp/tp", 0),
+        ("touch /tmp/old; busybox sleep 1; touch /tmp/new; test /tmp/new -nt /tmp/old && test /tmp/old -ot /tmp/new", 0),
+        ("test /tmp/new -ef /tmp/new && ! test /tmp/new -ef /tmp/old", 0),
+        ("test abc '<' abd && test b '>' a", 0),
+        ("test -t 99", 1),
+        ("test -S /tmp/tp", 1),
+    ];
+    for (script, want) in checks {
+        assert_eq!(sh(script), want, "{}", script);
+    }
+    let _ = filesystem::remove("/tmp/tp");
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn stat_format() {
+    let _ = filesystem::make_dir("/tmp");
+    filesystem::write_file("/tmp/sf", "12345").unwrap();
+    assert_eq!(sh("chmod 640 /tmp/sf && stat -c '%n %s %a %A %F %u %U' /tmp/sf > /tmp/sf.out"), 0);
+    assert_eq!(file("/tmp/sf.out"), "/tmp/sf 5 640 -rw-r----- regular file 0 root\n");
+    assert_eq!(sh("stat --printf='%s\\t%h\\n' /tmp/sf > /tmp/sf.out2; ln -sf /tmp/sf /tmp/sfl; stat -c %N /tmp/sfl >> /tmp/sf.out2; stat -L -c %F /tmp/sfl >> /tmp/sf.out2"), 0);
+    assert_eq!(file("/tmp/sf.out2"), "5\t1\n'/tmp/sfl' -> '/tmp/sf'\nregular file\n");
+    assert_ne!(sh("stat -c %s /no/such/file 2> /dev/null"), 0);
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn pam_checks_passwords() {
+    // Linux-PAM (libpam and its modules loaded with dlopen, pam_unix reading
+    // /etc/shadow): its example check_user, the "check" service.
+    setup_users();
+    let shadow = file("/etc/shadow");
+    let pam = "/usr/libexec/pam-check-user";
+    // No password yet (nullok): in, with an empty one.
+    assert_eq!(sh(&alloc::format!("echo | {} user > /tmp/pam1 2>&1", pam)), 0, "{}", file("/tmp/pam1"));
+    assert!(file("/tmp/pam1").contains("Authenticated"), "{}", file("/tmp/pam1"));
+    // A password: the right one, a wrong one.
+    let with_hash: alloc::string::String = shadow
+        .lines()
+        .map(|l| if l.starts_with("user:") { alloc::format!("user:$5$pamtest$OAI6PxawiI8Q0FRUGRTZ8xxE374xtsN7wxudj01dLsB::0:99999:7:::\n") } else { alloc::format!("{}\n", l) })
+        .collect();
+    filesystem::write_file("/etc/shadow", &with_hash).unwrap();
+    assert_eq!(sh(&alloc::format!("echo pw-for-pam | {} user > /tmp/pam2 2>&1", pam)), 0, "{}", file("/tmp/pam2"));
+    assert_ne!(sh(&alloc::format!("echo wrong | {} user > /tmp/pam3 2>&1", pam)), 0);
+    assert!(file("/tmp/pam3").contains("Not Authenticated"), "{}", file("/tmp/pam3"));
+    // As the user themself (not root): through the setuid unix_chkpwd, as a
+    // screen locker does it.
+    assert_eq!(sh(&alloc::format!("su user -c 'echo pw-for-pam | {} user' > /tmp/pam4 2>&1", pam)), 0, "{}", file("/tmp/pam4"));
+    assert_ne!(sh(&alloc::format!("su user -c 'echo nope | {} user' > /dev/null 2>&1", pam)), 0);
+    // An account that isn't there.
+    assert_ne!(sh(&alloc::format!("echo x | {} nobody-here > /dev/null 2>&1", pam)), 0);
+    filesystem::write_file("/etc/shadow", &shadow).unwrap();
+    let _ = filesystem::chmod("/etc/shadow", 0o600);
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn unix_datagram_shutdown() {
+    // shutdown() on a datagram socketpair (greetd does it): reading gives
+    // end-of-file, writing EPIPE, as on Linux.
+    let _ = filesystem::make_dir("/tmp");
+    let script = "import socket\n\
+a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)\n\
+b.send(b'queued')\n\
+a.shutdown(socket.SHUT_RDWR)\n\
+print(a.recv(10), a.recv(10))\n\
+try:\n    a.send(b'x')\nexcept BrokenPipeError:\n    print('EPIPE')\n\
+b.send(b'still')\n\
+print(a.recv(10))\n";
+    filesystem::write_file("/tmp/dg.py", script).unwrap();
+    assert_eq!(sh("python3 /tmp/dg.py > /tmp/dg.out 2>&1"), 0, "{}", file("/tmp/dg.out"));
+    assert_eq!(file("/tmp/dg.out"), "b'queued' b''\nEPIPE\nb'still'\n");
     assert!(only_kernel_left(), "{:?}", process::list());
 }
 
@@ -2804,15 +2915,35 @@ fn xfs_disks_mount_and_read() {
     assert!(filesystem::read_file("/mnt/xfs/hello.txt").is_err(), "unmounted");
     assert_eq!(sh("busybox mount -t xfs /dev/vdd /mnt/xfs && cat /mnt/xfs/hello.txt > /tmp/x7 && busybox umount /mnt/xfs"), 0);
     assert_eq!(file("/tmp/x7"), "hello from xfs\n");
+    // PalladiumOS's own mount and umount: with -t, and without (it tries
+    // XFS, then ext2); and /proc/filesystems lists XFS.
+    assert_eq!(sh("mount -t xfs /dev/vdd /mnt/xfs && cat /mnt/xfs/hello.txt > /tmp/x10 && umount /mnt/xfs"), 0);
+    assert_eq!(file("/tmp/x10"), "hello from xfs\n");
+    assert_eq!(sh("mount -o ro /dev/vdd /mnt/xfs && mount | grep -q '/dev/vdd on /mnt/xfs type xfs' && umount /mnt/xfs"), 0);
+    assert_ne!(sh("umount /mnt/xfs 2> /dev/null"), 0, "not mounted any more");
+    assert_eq!(sh("cat /proc/filesystems > /tmp/x11"), 0);
+    assert!(file("/tmp/x11").contains("\txfs\n"));
     // From /etc/fstab, as OpenRC's localmount does it (BusyBox's mount -a).
     let fstab = filesystem::read_file("/etc/fstab").ok();
     filesystem::write_file("/etc/fstab", "# test\n/dev/vdd /mnt/xfs xfs ro 0 0\n").unwrap();
     assert_eq!(sh("busybox mount -a -t noproc,nosysfs,nodevtmpfs,notmpfs && cat /mnt/xfs/hello.txt > /tmp/x9 && busybox umount /mnt/xfs"), 0);
     assert_eq!(file("/tmp/x9"), "hello from xfs\n");
+    // ...and PalladiumOS's own mount -a (twice: what's mounted is skipped).
+    assert_eq!(sh("mount -a && mount -a && cat /mnt/xfs/hello.txt > /tmp/x12 && umount /mnt/xfs"), 0);
+    assert_eq!(file("/tmp/x12"), "hello from xfs\n");
     match fstab {
         Some(t) => filesystem::write_file("/etc/fstab", &t).unwrap(),
         None => { let _ = filesystem::remove("/etc/fstab"); }
     }
+    // Unmounting gives the disk's memory back (its virtio queue and bounce
+    // buffer: 20 pages each time, once).
+    assert_eq!(sh("busybox mount -t xfs /dev/vdd /mnt/xfs && busybox umount /mnt/xfs"), 0);
+    let before = frames_in_use();
+    for _ in 0..5 {
+        assert_eq!(sh("busybox mount -t xfs /dev/vdd /mnt/xfs && cat /mnt/xfs/hello.txt > /dev/null && busybox umount /mnt/xfs"), 0);
+    }
+    let after = frames_in_use();
+    assert!(after <= before + 10, "mounting and unmounting 5 times kept {} pages", after.saturating_sub(before));
     assert!(only_kernel_left(), "{:?}", process::list());
 }
 

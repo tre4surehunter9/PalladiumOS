@@ -132,6 +132,8 @@ enum Kind {
     Dsp(#[allow(dead_code)] Arc<crate::sound::Dsp>),
     /// /dev/mixer: volumes.
     Mixer,
+    /// /dev/rtc0: the CMOS clock's ioctls (rtc.rs)
+    Rtc,
     /// /dev/input/eventN: an input device's events (its own queue).
     Evdev(Arc<crate::evdev::Client>),
     /// /dev/dri/card0: DRM/KMS (its events: page flips).
@@ -149,6 +151,11 @@ struct EpollEntry {
     fd: i32,
     events: u32,
     data: u64,
+    /// Edge-triggered (EPOLLET): what was last reported, and its object's
+    /// wake count then (it's reported again when something new is ready,
+    /// or something happened to it since).
+    last: i16,
+    seen: u64,
 }
 
 /// An open file description.
@@ -221,6 +228,7 @@ fn handle(kind: Kind) -> Handle {
         Kind::Mouse => "/dev/input/mice".to_string(),
         Kind::Dsp(_) => "/dev/dsp".to_string(),
         Kind::Mixer => "/dev/mixer".to_string(),
+        Kind::Rtc => "/dev/rtc0".to_string(),
         Kind::Evdev(c) => alloc::format!("/dev/input/event{}", c.device()),
         Kind::Drm(_) => "/dev/dri/card0".to_string(),
     };
@@ -445,6 +453,7 @@ fn open_path(abs: &str, flags: u64, mode: u64) -> i64 {
                     Ok(d) => Kind::Dsp(d),
                     Err(e) => return -e,
                 },
+                Device::Rtc => Kind::Rtc,
                 Device::Mixer => match crate::sound::open_mixer() {
                     Ok(()) => Kind::Mixer,
                     Err(e) => return -e,
@@ -571,9 +580,16 @@ const TCGETS: u64 = 0x5401;
 const TCSETS: u64 = 0x5402;
 const TCSETSW: u64 = 0x5403;
 const TCSETSF: u64 = 0x5404;
+/// struct termios2 forms (glibc's and Rust's terminal libraries use them):
+/// the same 36 bytes, then the input and output speeds.
+const TCGETS2: u64 = 0x802C_542A;
+const TCSETS2: u64 = 0x402C_542B;
+const TCSETSW2: u64 = 0x402C_542C;
+const TCSETSF2: u64 = 0x402C_542D;
 const TIOCGWINSZ: u64 = 0x5413;
 const TIOCGPGRP: u64 = 0x540F;
 const TIOCSPGRP: u64 = 0x5410;
+const TIOCSCTTY: u64 = 0x540E;
 /// sizeof(struct termios) for the TCGETS/TCSETS ioctls: four u32 flag
 /// words, c_line, and 19 control characters.
 const TERMIOS_SIZE: u64 = 36;
@@ -602,6 +618,7 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> i64 {
             return crate::sound::dsp_ioctl(request, arg);
         }
         Ok(h) if matches!(h.lock().kind, Kind::Mixer) => return crate::sound::mixer_ioctl(request, arg),
+        Ok(h) if matches!(h.lock().kind, Kind::Rtc) => return crate::rtc::ioctl(request, arg),
         Ok(h) if matches!(h.lock().kind, Kind::Drm(_)) => {
             let Kind::Drm(c) = &h.lock().kind else { unreachable!() };
             let c = c.clone();
@@ -719,10 +736,15 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> i64 {
         Err(e) => return -e,
     }
     match request {
-        TCGETS => {
-            let Some(out) = (unsafe { user_slice_mut(arg, TERMIOS_SIZE) }) else { return -EFAULT };
+        TCGETS | TCGETS2 => {
+            let size = if request == TCGETS2 { TERMIOS_SIZE + 8 } else { TERMIOS_SIZE };
+            let Some(out) = (unsafe { user_slice_mut(arg, size) }) else { return -EFAULT };
             let mode = crate::tty::mode();
             out.fill(0);
+            if request == TCGETS2 {
+                out[36..40].copy_from_slice(&38400u32.to_le_bytes()); // c_ispeed
+                out[40..44].copy_from_slice(&38400u32.to_le_bytes()); // c_ospeed
+            }
             out[0..4].copy_from_slice(&mode.iflag.to_le_bytes()); // c_iflag
             out[4..8].copy_from_slice(&1u32.to_le_bytes()); // c_oflag: OPOST
             out[8..12].copy_from_slice(&0o277u32.to_le_bytes()); // c_cflag: CS8|CREAD|B38400
@@ -736,10 +758,30 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> i64 {
             out[23] = mode.vmin;
             0
         }
-        TCSETS | TCSETSW | TCSETSF => {
+        TCSETS | TCSETSW | TCSETSF | TCSETS2 | TCSETSW2 | TCSETSF2 => {
             let Some(input) = (unsafe { user_slice(arg, TERMIOS_SIZE) }) else { return -EFAULT };
             let word = |i: usize| u32::from_le_bytes(input[i..i + 4].try_into().unwrap());
             crate::tty::set_mode(crate::tty::Mode { iflag: word(0), lflag: word(12), vtime: input[22], vmin: input[23] });
+            0
+        }
+        // The console as the caller's controlling terminal (greetd's
+        // TIOCSCTTY on /dev/tty1): it must lead a session without one, and
+        // be root (the console is always some session's: taking it is
+        // root's, as stealing a terminal is on Linux). Its process group
+        // gets the keyboard.
+        TIOCSCTTY => {
+            let (sid, pgid, ctty, leader) = crate::process::current_session();
+            if ctty == crate::process::CTTY_CONSOLE {
+                return 0;
+            }
+            if !leader || ctty != crate::process::CTTY_NONE {
+                return -crate::syscall::EPERM;
+            }
+            if crate::process::current_cred().euid != 0 {
+                return -crate::syscall::EPERM;
+            }
+            crate::process::set_session_ctty(sid, crate::process::CTTY_CONSOLE);
+            crate::process::set_foreground(pgid);
             0
         }
         TIOCGPGRP => {
@@ -1098,7 +1140,7 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> i64 {
                     Kind::PipeRead(_) => (O_RDONLY | nb) as i64,
                     Kind::Dir { .. } => O_RDONLY as i64,
                     Kind::Mouse => (O_RDWR | nb | if desc.async_io { O_ASYNC } else { 0 }) as i64,
-                    Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Fb | Kind::Dsp(_) | Kind::Mixer | Kind::Evdev(_) | Kind::Drm(_) => (O_RDWR | nb) as i64,
+                    Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Fb | Kind::Dsp(_) | Kind::Mixer | Kind::Rtc | Kind::Evdev(_) | Kind::Drm(_) => (O_RDWR | nb) as i64,
                 }
             }
             // Record locks: granted (see sys_flock). F_GETLK reports
@@ -1238,6 +1280,7 @@ pub fn sys_read(fd: u64, buf: &mut [u8]) -> i64 {
             crate::mouse::read(buf, nonblocking)
         }
         Kind::Dsp(_) | Kind::Mixer => -EINVAL, // (no recording)
+        Kind::Rtc => -EINVAL, // (no alarm interrupts to read: just the ioctls)
         Kind::Evdev(c) => {
             let c = c.clone();
             let nonblocking = desc.nonblocking;
@@ -1416,7 +1459,7 @@ pub fn write_handle(h: &Handle, bytes: &[u8]) -> i64 {
             drop(desc); // (not held while waiting for the card)
             crate::sound::write(bytes, nonblocking)
         }
-        Kind::Mixer => -EINVAL,
+        Kind::Mixer | Kind::Rtc => -EINVAL,
         Kind::Evdev(_) => crate::evdev::write(bytes),
         Kind::Drm(_) => -EINVAL,
     }
@@ -1459,7 +1502,7 @@ pub fn sys_lseek(fd: u64, delta: u64, whence: u64) -> i64 {
         }
         Kind::Dir { .. } => -EINVAL,
         Kind::Null | Kind::Zero | Kind::Random => 0,
-        Kind::Console | Kind::PipeRead(_) | Kind::PipeWrite(_) | Kind::Socket(_) | Kind::Pty { .. } | Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer | Kind::Evdev(_) | Kind::Drm(_) => -ESPIPE,
+        Kind::Console | Kind::PipeRead(_) | Kind::PipeWrite(_) | Kind::Socket(_) | Kind::Pty { .. } | Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer | Kind::Rtc | Kind::Evdev(_) | Kind::Drm(_) => -ESPIPE,
         Kind::Fb => {
             let size = crate::vga_buffer::framebuffer().map_or(0, |f| f.1) as i64;
             let base = match whence {
@@ -1548,6 +1591,7 @@ fn rdev(dev: Device) -> u64 {
         Device::Mouse => (13, 63),
         Device::Dsp => (14, 3),
         Device::Mixer => (14, 0),
+        Device::Rtc => (254, 0),
         Device::Event(n) => return crate::evdev::rdev(n as usize),
         Device::Drm => return crate::drm::rdev(),
     };
@@ -1562,7 +1606,7 @@ pub fn sys_fstat(fd: u64, out: &mut [u8]) -> i64 {
     };
     let desc = h.lock();
     match &desc.kind {
-        Kind::Console | Kind::Null | Kind::Zero | Kind::Random | Kind::Fb | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer => {
+        Kind::Console | Kind::Null | Kind::Zero | Kind::Random | Kind::Fb | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer | Kind::Rtc => {
             fill_stat(out, 0, 0, S_IFCHR | 0o666, 1, 0, 0);
             0
         }
@@ -3152,6 +3196,25 @@ const EPOLL_CTL_MOD: u64 = 3;
 /// The events poll() also knows (EPOLLIN, PRI, OUT, ERR, HUP, ...).
 const EPOLL_EVENTS: u32 = 0x3F;
 const EPOLLONESHOT: u32 = 1 << 30;
+const EPOLLET: u32 = 1 << 31;
+
+/// The key a file's object is woken with when something happens to it
+/// (data, room, a peer leaving): for edge-triggered epoll. None: its
+/// readiness is taken as it is (level-triggered).
+fn wake_key_of(fd: i32) -> Option<u64> {
+    let h = get(fd as u64).ok()?;
+    let desc = h.lock();
+    Some(match &desc.kind {
+        Kind::PipeRead(r) => r.pipe().key(),
+        Kind::PipeWrite(w) => w.pipe().key(),
+        Kind::Socket(AnySock::Unix(s)) => s.wait_key(),
+        Kind::Socket(AnySock::Inet(_)) => crate::net::WAIT_KEY,
+        Kind::EventFd(e) => eventfd_key(e),
+        Kind::Pty { end, .. } => end.pty.key(),
+        Kind::Console => crate::process::CONSOLE_KEY,
+        _ => return None,
+    })
+}
 
 /// epoll_create1(flags: EPOLL_CLOEXEC), and epoll_create(size)
 pub fn sys_epoll_create(flags: u64) -> i64 {
@@ -3199,11 +3262,11 @@ pub fn sys_epoll_ctl(epfd: u64, op: u64, fd: u64, event: u64) -> i64 {
     match (op, pos, ev) {
         (EPOLL_CTL_ADD, Some(_), _) => -EEXIST,
         (EPOLL_CTL_ADD, None, Some((events, data))) => {
-            list.push(EpollEntry { fd: fd as i32, events, data });
+            list.push(EpollEntry { fd: fd as i32, events, data, last: 0, seen: 0 });
             0
         }
         (EPOLL_CTL_MOD, Some(i), Some((events, data))) => {
-            list[i] = EpollEntry { fd: fd as i32, events, data };
+            list[i] = EpollEntry { fd: fd as i32, events, data, last: 0, seen: 0 };
             0
         }
         (EPOLL_CTL_DEL, Some(i), _) => {
@@ -3241,7 +3304,24 @@ pub fn sys_epoll_wait(epfd: u64, out: u64, max: u64, deadline: Option<u64>) -> i
                 if e.events & EPOLL_EVENTS == 0 && e.events & EPOLLONESHOT != 0 {
                     continue; // a one-shot entry that already fired
                 }
-                let revents = poll_ready(e.fd, wanted);
+                let mut revents = poll_ready(e.fd, wanted);
+                if e.events & EPOLLET != 0 {
+                    // Edge-triggered (tokio, mio): readiness that has gone
+                    // is forgotten (its return is news); what's still
+                    // ready is reported again only if its object had
+                    // something happen since.
+                    e.last &= revents;
+                    if revents != 0 {
+                        match wake_key_of(e.fd).map(crate::process::wake_count) {
+                            Some(count) if revents & !e.last == 0 && count == e.seen => revents = 0,
+                            Some(count) => {
+                                e.seen = count;
+                                e.last = revents;
+                            }
+                            None => {}
+                        }
+                    }
+                }
                 if revents == 0 {
                     continue;
                 }

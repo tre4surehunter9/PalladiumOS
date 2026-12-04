@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=fvwm95
+Comment=X with fvwm95, the Windows 95 look
+Exec=startx fvwm95
+Type=Application

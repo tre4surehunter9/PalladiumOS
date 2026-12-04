@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=IceWM
+Comment=X with IceWM: a taskbar, a menu, workspaces
+Exec=startx
+Type=Application

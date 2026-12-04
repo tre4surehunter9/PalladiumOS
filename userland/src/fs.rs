@@ -133,6 +133,19 @@ pub fn mount(fstype: &str, target: &str) -> isize {
     with_cstr(fstype, |t| with_cstr(target, |d| unsafe { sys::syscall4(sys::MOUNT, t, d, t, 0) }) as i64)
 }
 
+/// mount(2) for a disk: `source` (/dev/vdb...) on `target` as `fstype`
+/// (xfs, ext2...), with `flags` (MS_RDONLY: 1).
+pub fn mount_device(source: &str, target: &str, fstype: &str, flags: u64) -> isize {
+    with_cstr(source, |s| {
+        with_cstr(target, |t| with_cstr(fstype, |f| unsafe { sys::syscall4(sys::MOUNT, s, t, f, flags) }) as i64) as i64
+    })
+}
+
+/// umount2(target, 0).
+pub fn umount(target: &str) -> isize {
+    with_cstr(target, |t| unsafe { syscall3(sys::UMOUNT2, t, 0, 0) })
+}
+
 pub fn rmdir(path: &str) -> isize {
     with_cstr(path, |p| unsafe { syscall3(sys::RMDIR, p, 0, 0) })
 }

@@ -126,13 +126,20 @@ pub fn set_shadow_hash(name: &str, hash: &str) -> Result<(), isize> {
                 fields.resize(2, String::new());
             }
             fields[1] = hash.to_string();
+            // When it was changed (days since 1970), as Linux's passwd
+            // records it: 0 would mean "must be changed at the next login",
+            // and PAM (pam_unix) would ask for that.
+            if fields.len() < 3 {
+                fields.resize(3, String::new());
+            }
+            fields[2] = format!("{}", crate::unix_time() / 86400);
             found = true;
         }
         out.push_str(&fields.join(":"));
         out.push('\n');
     }
     if !found {
-        out.push_str(&format!("{}:{}:0:0:99999:7:::\n", name, hash));
+        out.push_str(&format!("{}:{}:{}:0:99999:7:::\n", name, hash, crate::unix_time() / 86400));
     }
     write_file_atomic("/etc/shadow", out.as_bytes(), 0o600)
 }

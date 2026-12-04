@@ -1,0 +1,5 @@
+# check: Linux-PAM's example check_user (the tests use it): a password, an account.
+auth     include base-auth
+account  include base-account
+password include base-password
+session  include base-session

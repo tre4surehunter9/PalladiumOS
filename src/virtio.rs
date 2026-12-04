@@ -226,7 +226,19 @@ impl Device {
             last_used: 0,
             req: (req_phys, req),
             resp: (resp_phys, resp),
+            pages: [desc_phys, used_phys, req_phys, resp_phys],
         })
+    }
+
+    /// Stop the device: it forgets its queues and does nothing more with
+    /// their memory (which can then be given back).
+    pub fn reset(&self) {
+        self.w8(DEVICE_STATUS, 0);
+        let mut spins = 0;
+        while self.r8(DEVICE_STATUS) != 0 && spins < 1_000_000 {
+            core::hint::spin_loop();
+            spins += 1;
+        }
     }
 
     fn r8(&self, off: usize) -> u8 {
@@ -294,9 +306,27 @@ pub struct Queue {
     /// A page for requests and one for answers.
     req: (u64, *mut u8),
     resp: (u64, *mut u8),
+    /// Its pages' physical addresses (rings, requests, answers), to give
+    /// back when the device goes (see free_pages).
+    pages: [u64; 4],
 }
 
 unsafe impl Send for Queue {}
+
+impl Queue {
+    /// Give the queue's pages back. Only once its device is reset (it may
+    /// still write into them otherwise), and never use the queue again.
+    pub unsafe fn free_pages(&mut self) {
+        use x86_64::structures::paging::{FrameDeallocator, PhysFrame};
+        if let Some(alloc) = memory::FRAME_ALLOCATOR.lock().as_mut() {
+            for phys in core::mem::take(&mut self.pages) {
+                if phys != 0 {
+                    unsafe { alloc.deallocate_frame(PhysFrame::containing_address(x86_64::PhysAddr::new(phys))) };
+                }
+            }
+        }
+    }
+}
 
 impl Queue {
     fn set_desc(&self, i: u16, addr: u64, len: u32, flags: u16, next: u16) {

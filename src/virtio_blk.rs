@@ -41,8 +41,17 @@ pub struct VirtioBlk {
 
 impl Drop for VirtioBlk {
     fn drop(&mut self) {
-        // (Its queue's pages stay allocated: setting the device up again
-        // resets it and gives it new ones.)
+        // The device stopped first (it forgets the queue), then its memory
+        // given back: the queue's pages and the bounce buffer.
+        use x86_64::structures::paging::{FrameDeallocator, PhysFrame};
+        self._dev.reset();
+        unsafe { self.queue.free_pages() };
+        if let Some(alloc) = crate::memory::FRAME_ALLOCATOR.lock().as_mut() {
+            for i in 0..(BOUNCE / 4096) as u64 {
+                let frame = PhysFrame::containing_address(x86_64::PhysAddr::new(self.bounce.0 + i * 4096));
+                unsafe { alloc.deallocate_frame(frame) };
+            }
+        }
         TAKEN.lock().retain(|k| *k != self.key);
     }
 }
