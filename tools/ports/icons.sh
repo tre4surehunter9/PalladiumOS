@@ -5,7 +5,7 @@
 # programs and labwc's window titles use. Papirus is drawn as SVG; here
 # its icons are turned into PNG (rsvg-convert, on this machine), which GTK
 # and labwc load without an SVG library (librsvg) on PalladiumOS. Only the
-# sizes and kinds a desktop shows: 16, 24 and 48 pixels; programs, menu
+# sizes and kinds a desktop shows: 16, 24 and 48 pixels; programs, actions (toolbars, menus), menu
 # categories, places, devices, file types and status icons (about 16,000
 # PNGs, 50 MB, and as many links for their other names). GTK is told to use
 # it by /usr/etc/xdg/gtk-3.0/settings.ini (startlabwc's XDG_CONFIG_DIRS).
@@ -22,7 +22,7 @@ fetch papirus-icon-theme-20250201 https://github.com/PapirusDevelopmentTeam/papi
 SRC="$PWD/Papirus"
 OUT="$I/Papirus"
 SIZES="16 24 48"
-KINDS="apps categories places devices mimetypes status"
+KINDS="apps actions categories places devices mimetypes status"
 rm -rf "$OUT"
 for n in $SIZES; do
     for k in $KINDS; do
@@ -67,7 +67,7 @@ find "$OUT" -xtype l -delete
     for n in $SIZES; do for k in $KINDS; do
         [ -d "$OUT/${n}x${n}/$k" ] || continue
         case $k in
-            apps) ctx=Applications ;; categories) ctx=Categories ;; places) ctx=Places ;;
+            apps) ctx=Applications ;; actions) ctx=Actions ;; categories) ctx=Categories ;; places) ctx=Places ;;
             devices) ctx=Devices ;; mimetypes) ctx=MimeTypes ;; status) ctx=Status ;;
         esac
         printf '\n[%s]\nContext=%s\nSize=%s\nType=Fixed\n' \

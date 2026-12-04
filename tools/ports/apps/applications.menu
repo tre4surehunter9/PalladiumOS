@@ -1,0 +1,18 @@
+<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN"
+ "http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd">
+<!-- PalladiumOS's applications menu (the XDG menu specification): every
+     program with an entry in /usr/share/applications, by category. libfm
+     (PCManFM's "Open with" and its Applications folder) reads it through
+     menu-cache. -->
+<Menu>
+  <Name>Applications</Name>
+  <DefaultAppDirs/>
+  <DefaultDirectoryDirs/>
+  <Menu><Name>Accessories</Name><Include><Category>Utility</Category></Include></Menu>
+  <Menu><Name>Graphics</Name><Include><Category>Graphics</Category></Include></Menu>
+  <Menu><Name>Internet</Name><Include><Category>Network</Category></Include></Menu>
+  <Menu><Name>Games</Name><Include><Category>Game</Category></Include></Menu>
+  <Menu><Name>Programming</Name><Include><Category>Development</Category></Include></Menu>
+  <Menu><Name>System Tools</Name><Include><Category>System</Category></Include></Menu>
+  <Menu><Name>Other</Name><OnlyUnallocated/><Include><All/></Include></Menu>
+</Menu>

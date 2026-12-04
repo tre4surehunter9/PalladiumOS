@@ -16,6 +16,12 @@
     <keybind key="W-Return"><action name="Execute" command="foot" /></keybind>
     <keybind key="W-S-e"><action name="Exit" /></keybind>
     <keybind key="W-space"><action name="ShowMenu" menu="root-menu" /></keybind>
+    <!-- apps.sh's programs: the launcher, files, screenshots, the lock. -->
+    <keybind key="W-d"><action name="Execute" command="fuzzel" /></keybind>
+    <keybind key="W-e"><action name="Execute" command="pcmanfm" /></keybind>
+    <keybind key="Print"><action name="Execute" command="screenshot" /></keybind>
+    <keybind key="S-Print"><action name="Execute" command="screenshot area" /></keybind>
+    <keybind key="W-l"><action name="Execute" command="swaylock -f -c 1d2a38" /></keybind>
   </keyboard>
   <mouse>
     <default />

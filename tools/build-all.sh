@@ -21,7 +21,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-ALL_PORTS="lua dash tcc micropython busybox dropbear fonts tinyx x11-clients fvwm95 x11-apps xterm links tcltk vim xfm fastfetch cxx icewm sdl games doom dosbox nes sudo mpg123 vorbis sox mesa weston labwc sfwbar images dbus icons swaybg openrc pam greetd bash less nano htop tmux zip micro curl git pylibs python xdm mandoc"
+ALL_PORTS="lua dash tcc micropython busybox dropbear fonts tinyx x11-clients fvwm95 x11-apps xterm links tcltk vim xfm fastfetch cxx icewm sdl games doom dosbox nes sudo mpg123 vorbis sox mesa weston labwc sfwbar images dbus icons swaybg openrc pam greetd apps bash less nano htop tmux zip micro curl git pylibs python xdm mandoc"
 STAMPS=target/ports/stamps
 
 # What each port produces (relative to target/).
@@ -51,6 +51,7 @@ outputs() {
         sfwbar) echo "sysroot/bin/sfwbar sysroot/lib/libgtk-3.so.0 sysroot/share/sfwbar/sfwbar.config" ;;
         images) echo "sysroot/lib/librsvg-2.so.2 sysroot/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache sysroot/bin/rsvg-convert" ;;
         dbus) echo "sysroot/bin/dbus-daemon sysroot/lib/libdbus-1.so.3" ;;
+        apps) echo "sysroot/bin/pcmanfm sysroot/bin/fuzzel sysroot/bin/swaylock sysroot/bin/mako sysroot/share/mime/globs2" ;;
         icons) echo "sysroot/share/icons/Papirus/index.theme sysroot/etc/xdg/gtk-3.0/settings.ini" ;;
         swaybg) echo "sysroot/bin/swaybg sysroot/share/backgrounds/palladiumos.png" ;;
         pam) echo "sysroot/lib/libpam.so.0 sysroot/lib/security/pam_unix.so sysroot/sbin/unix_chkpwd sysroot/lib/pam.d/login" ;;

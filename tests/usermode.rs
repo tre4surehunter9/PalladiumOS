@@ -2219,6 +2219,34 @@ fn dbus_buses_answer() {
 }
 
 #[test_case]
+fn wayland_desktop_programs_start() {
+    // apps.sh's programs: each starts and finds every library it needs
+    // (no Wayland session here: their version or help, which needs none).
+    if palladiumos::mounts::resolve("/usr/bin/fuzzel").is_err() {
+        palladiumos::serial_print!("(skipped: apps.sh not built) ");
+        return;
+    }
+    let _ = filesystem::make_dir("/tmp");
+    for (cmd, want) in [
+        ("fuzzel --version", "fuzzel version"),
+        ("swaylock --version", "swaylock version"),
+        ("swayimg --version", "swayimg"),
+        ("grim -h", "Usage"),
+        ("slurp -h", "Usage"),
+        ("mako --help", "Usage"),
+        ("notify-send --version", "notify-send"),
+    ] {
+        sh(&alloc::format!("{cmd} > /tmp/app.out 2>&1"));
+        let out = file("/tmp/app.out");
+        assert!(out.contains(want), "{cmd}: {out}");
+        assert!(!out.contains("Error loading shared library") && !out.contains("not found"), "{cmd}: {out}");
+    }
+    // The file types database PCManFM goes by.
+    assert!(filesystem::read_file("/usr/share/mime/globs2").is_ok_and(|g| g.contains("*.png")), "/usr/share/mime");
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
 fn bash_port_works() {
     if palladiumos::mounts::resolve("/usr/bin/bash").is_err() {
         palladiumos::serial_print!("(skipped: bash not built) ");

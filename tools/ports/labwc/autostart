@@ -7,3 +7,5 @@ else
     swaybg -c "#1d2a38" >/dev/null 2>&1 &
 fi
 sfwbar >/dev/null 2>&1 &
+# Notifications (mako: notify-send and programs' notifications).
+command -v mako >/dev/null && mako --default-timeout 6000 >/dev/null 2>&1 &

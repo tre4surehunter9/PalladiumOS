@@ -1,0 +1,90 @@
+diff -ru orig/src/desktop.c pcmanfm-1.4.0/src/desktop.c
+--- orig/src/desktop.c	2025-03-04 05:58:51.000000000 -0600
++++ pcmanfm-1.4.0/src/desktop.c	2026-12-04 13:42:39.533015451 -0600
+@@ -25,6 +25,9 @@
+ #include <config.h>
+ #endif
+ 
++#include <gtk/gtk.h>
++#ifdef GDK_WINDOWING_X11
++
+ #include "desktop.h"
+ #include "pcmanfm.h"
+ 
+@@ -6000,3 +6003,31 @@
+     queue_config_save(desktop);
+     update_background(desktop, 0);
+ }
++
++#else /* not GDK_WINDOWING_X11 */
++/* PalladiumOS: GTK without its X11 side (Wayland only). The desktop (icons
++   on the desktop, its wallpaper) works on X11's root window: left out here
++   (a Wayland compositor draws its own wallpaper: labwc's swaybg). */
++#include "desktop.h"
++#include "pcmanfm.h"
++#include <glib/gi18n.h>
++
++/* (A type of its own, so "is this window a desktop?" answers no.) */
++GType fm_desktop_get_type(void)
++{
++    static GType type = 0;
++    if (!type)
++        type = g_type_register_static_simple(GTK_TYPE_WINDOW, "FmDesktop", sizeof(FmDesktopClass), NULL,
++                                             sizeof(FmDesktop), NULL, 0);
++    return type;
++}
++FmDesktop* fm_desktop_new(GdkScreen* screen, gint monitor) { return NULL; }
++FmDesktop* fm_desktop_get(gint screen, gint monitor) { return NULL; }
++void fm_desktop_preference(GtkAction *act, FmDesktop *desktop) {}
++void fm_desktop_wallpaper_changed(FmDesktop *desktop) {}
++void fm_desktop_manager_init(gint on_screen)
++{
++    g_warning("pcmanfm: the desktop (--desktop) needs X11");
++}
++void fm_desktop_manager_finalize() {}
++#endif /* GDK_WINDOWING_X11 */
+diff -ru orig/src/pcmanfm.c pcmanfm-1.4.0/src/pcmanfm.c
+--- orig/src/pcmanfm.c	2025-03-04 05:58:51.000000000 -0600
++++ pcmanfm-1.4.0/src/pcmanfm.c	2026-12-04 13:42:39.521545976 -0600
+@@ -26,7 +26,10 @@
+ #endif
+ 
+ #include <gtk/gtk.h>
++#include <gtk/gtk.h>
++#ifdef GDK_WINDOWING_X11
+ #include <gdk/gdkx.h>
++#endif
+ #include <stdio.h>
+ #include <glib/gi18n.h>
+ 
+@@ -223,7 +226,11 @@
+     inst.prog_name = "pcmanfm";
+     inst.cb = single_inst_cb;
+     inst.opt_entries = opt_entries + 3;
++#ifdef GDK_WINDOWING_X11
+     inst.screen_num = gdk_x11_get_default_screen();
++#else
++    inst.screen_num = 0;
++#endif
+     switch(single_inst_init(&inst))
+     {
+     case SINGLE_INST_CLIENT: /* we're not the first instance. */
+@@ -527,6 +534,10 @@
+ 
+ static void move_window_to_desktop(FmMainWin* win, FmDesktop* desktop)
+ {
++#ifndef GDK_WINDOWING_X11
++    /* (No X11: no virtual desktops to move it to.) */
++}
++#else
+     GdkScreen* screen = gtk_widget_get_screen(GTK_WIDGET(desktop));
+     Atom atom;
+     char* atom_name = "_NET_WM_DESKTOP";
+@@ -552,6 +563,7 @@
+                (SubstructureNotifyMask | SubstructureRedirectMask),
+                (XEvent *) &xev);
+ }
++#endif
+ 
+ gboolean pcmanfm_open_folder(GAppLaunchContext* ctx, GList* folder_infos, gpointer user_data, GError** err)
+ {

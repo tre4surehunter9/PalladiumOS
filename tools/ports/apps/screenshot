@@ -1,0 +1,15 @@
+#!/bin/sh
+# screenshot: a picture of the screen (or, `screenshot area`, of an area you
+# drag out), as ~/Pictures/screenshot-DATE.png, with grim and slurp; a
+# notification says where it went. labwc: Print, Shift+Print.
+dir="${XDG_PICTURES_DIR:-$HOME/Pictures}"
+mkdir -p "$dir"
+file="$dir/screenshot-$(date +%Y%m%d-%H%M%S).png"
+if [ "$1" = area ]; then
+    geometry=$(slurp) || exit 1
+    grim -g "$geometry" "$file" || exit 1
+else
+    grim "$file" || exit 1
+fi
+command -v notify-send >/dev/null && notify-send -i applets-screenshooter "Screenshot saved" "$file"
+echo "$file"
