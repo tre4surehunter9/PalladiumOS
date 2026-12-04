@@ -130,9 +130,6 @@ extern crate alloc;
         if let Some((w, h)) = palladiumos::virtio_gpu::init() {
             boot_ok!("Found a virtio GPU: the screen is on it ({}x{}, /dev/fb0)", w, h);
         }
-        if palladiumos::virtio_rng::init() {
-            boot_ok!("Found a virtio random number device: the host's randomness is mixed into /dev/random");
-        }
         // Keys pressed before anything reads the keyboard must not be lost.
         palladiumos::task::keyboard::init_queue();
         boot_ok!("Started the keyboard");
@@ -166,8 +163,13 @@ extern crate alloc;
         mount_filesystems();
         // The initramfs (the bootloader's ramdisk): the kernel's modules.
         match palladiumos::initramfs::from_boot_info(boot_info) {
-            Some(n) => boot_ok!("Mounted the initramfs at /lib/modules ({} files: the kernel's modules)", n),
+            Some(n) => boot_ok!("Mounted the firmware bundle (initramfs) at /lib/modules and /lib/firmware ({} files)", n),
             None => palladiumos::boot_warn!("No initramfs: no kernel modules (XFS disks can't be mounted)"),
+        }
+        // The drivers for the devices there are (the firmware bundle's).
+        let drivers = palladiumos::module::coldplug();
+        if !drivers.is_empty() {
+            boot_ok!("Loaded drivers for the devices found: {}", drivers.join(", "));
         }
         start_network();
         let (count, bytes) = palladiumos::programs::install();

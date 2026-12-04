@@ -1,6 +1,8 @@
 // Copyright (c) 2026 tre4surehunter9
-//! The kernel's loadable modules, built for one kernel and packed into the
-//! initramfs (the bootloader's ramdisk, mounted at /lib/modules).
+//! The firmware bundle (palladium-firmware): the kernel's loadable modules,
+//! built for one kernel, and the firmware files drivers load, packed into
+//! the initramfs (the bootloader's ramdisk): modules/VERSION/ (mounted at
+//! /lib/modules) and firmware/ (at /lib/firmware).
 //!
 //! Each crate in modules/ (modules/NAME/src/lib.rs) is compiled with rustc
 //! against the exact library crate (libpalladiumos-*.rlib) the kernel was
@@ -196,6 +198,7 @@ fn build(kernel: &Path, root: &Path) -> Result<Option<PathBuf>, String> {
     let version = kernel_version(root);
     let id_hex: String = build_id.iter().map(|b| format!("{b:02x}")).collect();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let (mut modules, mut aliases) = (Vec::new(), String::new());
     for name in &names {
         let src = sources.join(name).join("src/lib.rs");
         // The object depends only on the source and the library: one per
@@ -234,17 +237,40 @@ fn build(kernel: &Path, root: &Path) -> Result<Option<PathBuf>, String> {
             }
         }
         let mut ko = fs::read(&obj).map_err(|e| e.to_string())?;
-        modpost(&mut ko, &symbols, build_id).map_err(|e| format!("module {name}: {e}"))?;
-        files.push((format!("{version}/{name}.ko"), ko));
+        // (One that doesn't fit this kernel is left out; the others go in.)
+        if let Err(e) = modpost(&mut ko, &symbols, build_id) {
+            eprintln!("palladium-runner: module {name} left out: {e}");
+            continue;
+        }
+        // The devices it drives (the module! macro's aliases).
+        let module = name.replace('-', "_");
+        if let Some(s) = Elf::parse(&ko)?.section(".palladium_alias") {
+            for a in ko[s.offset..s.offset + s.size].split(|&b| b == 0).filter(|a| !a.is_empty()) {
+                aliases.push_str(&format!("alias {} {module}\n", String::from_utf8_lossy(a)));
+            }
+        }
+        files.push((format!("modules/{version}/{module}.ko"), ko));
+        modules.push(module);
     }
-    // modprobe's list of modules and what each needs (nothing, yet).
-    let dep: String = names.iter().map(|n| format!("{n}.ko:\n")).collect();
-    files.push((format!("{version}/modules.dep"), dep.into_bytes()));
-    let cpio = work.join(format!("initramfs-{id_hex}.cpio"));
-    fs::write(&cpio, newc(&version, &files)).map_err(|e| e.to_string())?;
+    // modprobe's list of modules and what each needs (nothing, yet), and
+    // the devices each drives (the kernel loads drivers at boot from it).
+    let dep: String = modules.iter().map(|n| format!("{n}.ko:\n")).collect();
+    files.push((format!("modules/{version}/modules.dep"), dep.into_bytes()));
+    files.push((format!("modules/{version}/modules.alias"), aliases.into_bytes()));
+    // The firmware files (firmware/ in the repository, with WHENCE).
+    add_firmware(&root.join("firmware"), "firmware", &mut files);
+    let cpio = work.join(format!("palladium-firmware-{version}-{id_hex}.cpio"));
+    let dirs = ["modules".to_string(), format!("modules/{version}"), "firmware".to_string()];
+    fs::write(&cpio, newc(&dirs, &files)).map_err(|e| e.to_string())?;
     // (Old kernels' initramfs files: not needed again.)
     if let Ok(dir) = fs::read_dir(&work) {
-        let mut old: Vec<_> = dir.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("initramfs-")).collect();
+        let mut old: Vec<_> = dir
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with("palladium-firmware-") || n.starts_with("initramfs-")
+            })
+            .collect();
         old.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
         for e in old.into_iter().skip(64) {
             let _ = fs::remove_file(e.path());
@@ -411,9 +437,24 @@ fn modpost(ko: &mut [u8], symbols: &HashMap<String, Option<u64>>, build_id: &[u8
 
 // ---- cpio ------------------------------------------------------------------
 
+/// The files under `dir` (recursively), as `prefix/...`.
+fn add_firmware(dir: &Path, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let name = format!("{prefix}/{}", e.file_name().to_string_lossy());
+        if e.path().is_dir() {
+            add_firmware(&e.path(), &name, files);
+        } else if let Ok(data) = fs::read(e.path()) {
+            files.push((name, data));
+        }
+    }
+}
+
 /// A cpio archive ("newc", Linux's initramfs format) of `files`, with the
-/// folder `dir` first.
-fn newc(dir: &str, files: &[(String, Vec<u8>)]) -> Vec<u8> {
+/// folders `dirs` first.
+fn newc(dirs: &[String], files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut add = |name: &str, mode: u32, data: &[u8], ino: u32| {
         let namesize = name.len() + 1;
@@ -434,9 +475,11 @@ fn newc(dir: &str, files: &[(String, Vec<u8>)]) -> Vec<u8> {
             out.push(0);
         }
     };
-    add(dir, 0o040755, &[], 1);
+    for (i, d) in dirs.iter().enumerate() {
+        add(d, 0o040755, &[], i as u32 + 1);
+    }
     for (i, (name, data)) in files.iter().enumerate() {
-        add(name, 0o100644, data, i as u32 + 2);
+        add(name, 0o100644, data, (dirs.len() + i) as u32 + 1);
     }
     add("TRAILER!!!", 0, &[], 0);
     out

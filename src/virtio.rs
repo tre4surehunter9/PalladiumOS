@@ -66,6 +66,13 @@ pub fn dma_page() -> Option<(u64, *mut u8)> {
     Some((phys, memory::phys_to_virt(phys) as *mut u8))
 }
 
+/// Give back a page `dma_page` handed out.
+pub fn free_dma_page(page: (u64, *mut u8)) {
+    if let Some(frames) = memory::FRAME_ALLOCATOR.lock().as_mut() {
+        frames.release(x86_64::structures::paging::PhysFrame::containing_address(x86_64::PhysAddr::new(page.0)));
+    }
+}
+
 /// A virtio device's registers.
 pub struct Device {
     pub pci: PciDevice,
@@ -488,12 +495,20 @@ impl Queue {
 /// virtio-net-pci and virtio-blk-pci are by default, 0x1000..0x103f with
 /// the type as their PCI subsystem ID. Both have the modern registers.
 pub fn find(kind: u16) -> Vec<PciDevice> {
-    pci::scan()
-        .into_iter()
-        .filter(|d| {
-            d.vendor == VENDOR
-                && (d.device == 0x1040 + kind
-                    || ((0x1000..0x1040).contains(&d.device) && (cfg32(d, 0x2C) >> 16) as u16 == kind))
-        })
-        .collect()
+    pci::scan().into_iter().filter(|d| device_type(d) == Some(kind)).collect()
 }
+
+/// The virtio device type of PCI function `d` (see `find`), if it's one.
+pub fn device_type(d: &PciDevice) -> Option<u16> {
+    if d.vendor != VENDOR {
+        return None;
+    }
+    if (0x1040..0x107f).contains(&d.device) {
+        return Some(d.device - 0x1040);
+    }
+    if (0x1000..0x1040).contains(&d.device) {
+        return Some((cfg32(d, 0x2C) >> 16) as u16);
+    }
+    None
+}
+

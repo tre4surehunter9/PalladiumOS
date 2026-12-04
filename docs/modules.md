@@ -3,7 +3,7 @@
 [Back to the README](../README.md)
 
 ## Kernel Modules
-PalladiumOS can add code to the running kernel and take it away again, as Linux does with loadable modules. The first module is the XFS filesystem: `xfs.ko`.
+PalladiumOS can add code to the running kernel and take it away again, as Linux does with loadable modules. The modules so far: the XFS filesystem (`xfs.ko`) and the virtio random number device's driver (`virtio_rng.ko`).
 
 ```sh
 lsmod                    # what's loaded (/proc/modules)
@@ -15,11 +15,18 @@ mount -t xfs /dev/vdd /mnt   # loads xfs.ko on its own if it isn't loaded
 
 Only root can load or unload modules. `/proc/filesystems` lists `xfs` while its module is loaded, and `dmesg` shows each module as it's loaded and unloaded.
 
-### Where modules come from
-The modules are in the **initramfs**, a cpio archive (Linux's initramfs format) that the bootloader loads into memory with the kernel. PalladiumOS mounts it read-only at `/lib/modules`: `/lib/modules/VERSION/NAME.ko`, with `modules.dep` for `modprobe`. The runner (`tools/runner`) makes it for each kernel it boots or writes to a disk image, so `cargo run`, `cargo test` and the release images all include the modules built for that kernel.
+### The firmware bundle (palladium-firmware)
+Drivers and the files they need come as one bundle per kernel, **palladium-firmware**, instead of a package for each driver. It's the **initramfs**: a cpio archive (Linux's initramfs format) that the bootloader loads into memory with the kernel, so drivers are there before any disk is. PalladiumOS mounts it read-only in two places:
+* `/lib/modules/VERSION`: the modules (`NAME.ko`), `modules.dep` for `modprobe`, and `modules.alias`, the devices each driver drives.
+* `/lib/firmware`: firmware files, which drivers load with `module::request_firmware("NAME")` (Linux's `request_firmware`). Their source is `firmware/` in the repository; its `WHENCE` file lists each file, where it came from and its license, as linux-firmware's does. There are none yet: PalladiumOS's drivers (virtio, AHCI, IDE, USB, AC'97) don't need any.
+
+The runner (`tools/runner`) makes the bundle for each kernel it boots or writes to a disk image (`target/modules/palladium-firmware-VERSION-BUILDID.cpio`), so `cargo run`, `cargo test` and the release images all include the modules built for that kernel.
+
+### Drivers load themselves
+A driver module lists the devices it drives in its `module!` macro, as aliases: `pci:vVVVVdDDDD` (a PCI vendor and device ID, in hex) or `virtio:dTTTTTTTT` (a virtio device type). The runner collects them into `modules.alias`. At boot, the kernel goes through the PCI devices it finds, works out each one's aliases, and loads the modules that match, as udev does on Linux ("coldplug"): with QEMU's `-device virtio-rng-pci`, the boot log says `Loaded drivers for the devices found: virtio_rng`. A driver's `init` sets its device up and registers what it offers (virtio-rng: a source of randomness for `/dev/random`). Its `exit` stops the device and gives its memory back, so it can be unloaded and loaded again.
 
 ### How a module is built
-A module is a Rust crate in `modules/NAME/src/lib.rs`, built against the kernel's own library crate: it uses the kernel's types and functions directly (XFS hands the kernel a `Box<dyn FileSystem>`). It declares itself with the `module!` macro (its name, description, license, and `init` and `exit` functions); its `init` registers what it adds (`mounts::register_filesystem`) and its `exit` takes it away.
+A module is a Rust crate in `modules/NAME/src/lib.rs`, built against the kernel's own library crate: it uses the kernel's types and functions directly (XFS hands the kernel a `Box<dyn FileSystem>`). Crates the kernel uses that modules need too are re-exported by it (`palladiumos::spin`, `palladiumos::x86_64`). It declares itself with the `module!` macro (its name, description, license, and `init` and `exit` functions); its `init` registers what it adds (`mounts::register_filesystem`) and its `exit` takes it away.
 
 As on Linux, there's no stable interface between kernel builds: a module only loads into the exact kernel it was built for. The runner builds each module for each kernel:
 1. `rustc` compiles the crate into one relocatable object, against exactly the library crates that kernel was linked from (found through cargo's fingerprints).

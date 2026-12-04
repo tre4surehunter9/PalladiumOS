@@ -1,8 +1,11 @@
 // Copyright (c) 2026 tre4surehunter9
 //! The initramfs: files the bootloader loads into memory with the kernel
-//! (its ramdisk), mounted read-only at /lib/modules: the kernel's modules,
-//! /lib/modules/VERSION/NAME.ko, and modules.dep (for modprobe). The runner
-//! makes it for each kernel (tools/runner: its modules, built for it).
+//! (its ramdisk), the firmware bundle (palladium-firmware), mounted
+//! read-only: its modules/ at /lib/modules (the kernel's modules,
+//! /lib/modules/VERSION/NAME.ko, modules.dep for modprobe, modules.alias
+//! for loading drivers at boot), its firmware/ at /lib/firmware (files
+//! drivers load: module::request_firmware). The runner makes it for each
+//! kernel (tools/runner: its modules, built for it).
 //!
 //! The format is Linux's initramfs format: a cpio archive ("newc": a
 //! "070701" header of hex fields, the name, then the data, each padded to 4
@@ -36,8 +39,9 @@ fn hex(b: &[u8]) -> Option<u64> {
 }
 
 impl Initramfs {
-    /// Read the cpio archive in `data`.
-    pub fn parse(data: &'static [u8]) -> Option<Initramfs> {
+    /// Read the cpio archive in `data`: the part under `top`/ (or all of
+    /// it, for "").
+    pub fn parse(data: &'static [u8], top: &str) -> Option<Initramfs> {
         let mut entries = alloc::vec![Entry { path: String::new(), dir: true, perm: 0o755, mtime: 0, data: &[] }];
         let mut off = 0;
         while off + 110 <= data.len() {
@@ -59,6 +63,14 @@ impl Initramfs {
             if name.is_empty() || name == "." {
                 continue;
             }
+            let name = if top.is_empty() {
+                name
+            } else {
+                match name.strip_prefix(top).and_then(|n| n.strip_prefix('/')) {
+                    Some(n) if !n.is_empty() => n,
+                    _ => continue,
+                }
+            };
             let dir = mode & 0o170000 == 0o040000;
             // Folders the archive leaves out (a file listed alone).
             let mut at = 0;
@@ -159,13 +171,20 @@ impl FileSystem for Initramfs {
     }
 }
 
-/// Mount the bootloader's ramdisk (`addr`, `len`: where it's mapped) at
-/// /lib/modules. How many files it has, or None if it isn't an initramfs.
+/// Mount the bootloader's ramdisk (`addr`, `len`: where it's mapped): its
+/// modules/ at /lib/modules, its firmware/ at /lib/firmware. How many
+/// files it has, or None if it isn't an initramfs.
 pub fn init(addr: u64, len: u64) -> Option<usize> {
     let data: &'static [u8] = unsafe { core::slice::from_raw_parts(addr as *const u8, len as usize) };
-    let fs = Initramfs::parse(data)?;
-    let files = fs.files();
-    crate::mounts::mount("/lib/modules", Box::new(fs));
+    let modules = Initramfs::parse(data, "modules")?;
+    let firmware = Initramfs::parse(data, "firmware")?;
+    let files = modules.files() + firmware.files();
+    // (Their folders, for paths to go through: /lib may not be there yet.)
+    for dir in ["/lib", "/lib/modules", "/lib/firmware"] {
+        let _ = crate::filesystem::make_dir(dir);
+    }
+    crate::mounts::mount("/lib/modules", Box::new(modules));
+    crate::mounts::mount("/lib/firmware", Box::new(firmware));
     Some(files)
 }
 

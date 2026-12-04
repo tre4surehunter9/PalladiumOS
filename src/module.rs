@@ -54,10 +54,35 @@ pub struct ModuleInfo {
     pub exit: fn(),
 }
 
-/// Declare a module: its name, a description, its license, and its init
-/// and exit functions.
+/// The bytes of `s`, as an array (the `module!` macro's aliases).
+pub const fn alias_bytes<const N: usize>(s: &str) -> [u8; N] {
+    let b = s.as_bytes();
+    let mut out = [0u8; N];
+    let mut i = 0;
+    while i < N && i < b.len() {
+        out[i] = b[i];
+        i += 1;
+    }
+    out
+}
+
+/// Declare a module: its name, a description, its license, its init and
+/// exit functions, and (a driver) the devices it drives, as aliases:
+/// "pci:vVVVVdDDDD" (a PCI vendor and device ID, hex) or "virtio:dTTTTTTTT"
+/// (a virtio device type). The kernel loads it at boot when it finds one
+/// (`coldplug`: modules.alias, which the runner makes from these).
 #[macro_export]
 macro_rules! module {
+    (name: $name:expr, description: $desc:expr, license: $license:expr, init: $init:path, exit: $exit:path,
+     aliases: [$($alias:expr),* $(,)?] $(,)?) => {
+        $crate::module! { name: $name, description: $desc, license: $license, init: $init, exit: $exit }
+        const PALLADIUM_ALIASES: &str = concat!($($alias, "\0"),*);
+        /// The devices this module drives (read by the runner: modules.alias).
+        #[unsafe(no_mangle)]
+        #[used]
+        #[unsafe(link_section = ".palladium_alias")]
+        pub static PALLADIUM_MODULE_ALIASES: [u8; PALLADIUM_ALIASES.len()] = $crate::module::alias_bytes(PALLADIUM_ALIASES);
+    };
     (name: $name:expr, description: $desc:expr, license: $license:expr, init: $init:path, exit: $exit:path $(,)?) => {
         #[unsafe(no_mangle)]
         #[used]
@@ -82,13 +107,30 @@ macro_rules! module {
 /// Kernel functions modules use that the kernel itself may never call (the
 /// linker would drop those): Linux's EXPORT_SYMBOL. Modpost says when a
 /// module needs one that isn't here.
-struct Exports(#[allow(dead_code)] [*const (); 3]);
+struct Exports(#[allow(dead_code)] [*const (); 18]);
 unsafe impl Sync for Exports {}
 
 static EXPORTS: Exports = Exports([
     crate::mounts::register_filesystem as *const (),
     crate::mounts::unregister_filesystem as *const (),
     palladium_rust_alloc_zeroed as *const (),
+    request_firmware as *const (),
+    crate::random::register_source as *const (),
+    crate::random::unregister_source as *const (),
+    crate::virtio::free_dma_page as *const (),
+    // virtio, for driver modules (virtio_rng): all of what they use (any
+    // kernel, test kernels too, must keep it)
+    crate::virtio::find as *const (),
+    crate::virtio::dma_page as *const (),
+    crate::virtio::Device::new as *const (),
+    crate::virtio::Device::no_interrupts as *const (),
+    crate::virtio::Device::queue as *const (),
+    crate::virtio::Device::start as *const (),
+    crate::virtio::Device::reset as *const (),
+    crate::virtio::Queue::submit as *const (),
+    crate::virtio::Queue::kick as *const (),
+    crate::virtio::Queue::take_used as *const (),
+    crate::virtio::Queue::free_pages as *const (),
 ]);
 
 /// The allocator's zeroed allocation (vec![0; n]), under a name modpost
@@ -512,7 +554,7 @@ pub fn load(image: &[u8]) -> Result<(), i64> {
     let ok = (info.init)();
     *LOADING.lock() = None;
     if let Err(e) = ok {
-        crate::mounts::forget_module(&name);
+        forget(&name);
         unmap_pages(start, pages.max(1));
         return Err(e);
     }
@@ -529,10 +571,16 @@ pub fn unload(name: &str) -> Result<(), i64> {
     }
     let m = MODULES.lock().remove(i);
     (m.info.exit)();
-    crate::mounts::forget_module(name);
+    forget(name);
     unmap_pages(m.start, m.pages);
     crate::boot_info!("module: unloaded {}", name);
     Ok(())
+}
+
+/// Forget whatever module `name` registered (it's going away).
+fn forget(name: &str) {
+    crate::mounts::forget_module(name);
+    crate::random::forget_module(name);
 }
 
 /// Where module NAME's file is: /lib/modules/VERSION/NAME.ko.
@@ -547,9 +595,73 @@ pub fn request(name: &str) -> bool {
         return true;
     }
     match crate::vfs::read_whole_file(&path_of(name)) {
-        Ok(image) => load(&image).is_ok() || is_loaded(name),
-        Err(_) => false,
+        Ok(image) => match load(&image) {
+            Ok(()) => true,
+            Err(e) => {
+                crate::boot_info!("module: {} didn't load (error {})", name, e);
+                is_loaded(name)
+            }
+        },
+        Err(e) => {
+            crate::boot_info!("module: no {} (error {})", path_of(name), e);
+            false
+        }
     }
+}
+
+// ---- Drivers: loaded for the devices found (coldplug) ------------------------
+
+/// The aliases a PCI device answers to: "pci:vVVVVdDDDD", and a virtio
+/// device's "virtio:dTTTTTTTT".
+fn aliases_of(d: &crate::net::pci::PciDevice) -> Vec<String> {
+    let mut out = vec![format!("pci:v{:04X}d{:04X}", d.vendor, d.device)];
+    if let Some(kind) = crate::virtio::device_type(d) {
+        out.push(format!("virtio:d{:08X}", kind));
+    }
+    out
+}
+
+/// Load the modules for the devices there are (modules.alias: "alias
+/// ALIAS MODULE" lines), as udev does at boot on Linux. The modules loaded.
+pub fn coldplug() -> Vec<String> {
+    let path = format!("/lib/modules/{}/modules.alias", crate::VERSION);
+    let table = match crate::vfs::read_whole_file(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            crate::boot_info!("module: no {} (error {}): no drivers loaded", path, e);
+            return Vec::new();
+        }
+    };
+    let table = String::from_utf8_lossy(&table);
+    let mut loaded = Vec::new();
+    for dev in crate::net::pci::scan() {
+        for alias in aliases_of(&dev) {
+            for line in table.lines() {
+                let mut w = line.split_whitespace();
+                if w.next() != Some("alias") || w.next() != Some(alias.as_str()) {
+                    continue;
+                }
+                let Some(module) = w.next() else { continue };
+                if !loaded.iter().any(|m| m == module) && !is_loaded(module) && request(module) {
+                    loaded.push(String::from(module));
+                }
+            }
+        }
+    }
+    loaded
+}
+
+// ---- Firmware ----------------------------------------------------------------
+
+/// A firmware file a driver needs (a device's microcode, say), from the
+/// firmware bundle: /lib/firmware/NAME (the initramfs's firmware/; its
+/// WHENCE file says where each came from and its license). Linux's
+/// request_firmware.
+pub fn request_firmware(name: &str) -> Result<Vec<u8>, i64> {
+    if name.is_empty() || name.starts_with('/') || name.split('/').any(|p| p == "..") {
+        return Err(EINVAL);
+    }
+    crate::vfs::read_whole_file(&format!("/lib/firmware/{}", name))
 }
 
 // ---- System calls ----------------------------------------------------------

@@ -46,6 +46,42 @@ pub fn fill(buf: &mut [u8]) {
         let v = next_u64().to_le_bytes();
         chunk.copy_from_slice(&v[..chunk.len()]);
     }
-    // And the host's randomness, with a virtio-rng device (mixed in).
-    crate::virtio_rng::mix_into(buf);
+    mix_sources(buf);
+}
+
+/// Mix randomness from devices (the virtio-rng module's: the host's) into
+/// `buf`. (Skipped if another core is changing the list.) How many
+/// sources there were.
+pub fn mix_sources(buf: &mut [u8]) -> usize {
+    match SOURCES.try_lock() {
+        Some(sources) => {
+            for (f, _) in sources.iter() {
+                f(buf);
+            }
+            sources.len()
+        }
+        None => 0,
+    }
+}
+
+/// A source of randomness: XORs random bytes into the buffer it's given.
+pub type Source = fn(&mut [u8]);
+
+/// Sources of randomness drivers added, and the module each came from.
+static SOURCES: spin::Mutex<alloc::vec::Vec<(Source, Option<alloc::string::String>)>> =
+    spin::Mutex::new(alloc::vec::Vec::new());
+
+/// Add a source of randomness (a driver's: the virtio-rng module's).
+pub fn register_source(f: Source) {
+    SOURCES.lock().push((f, crate::module::loading()));
+}
+
+/// Take a source away again.
+pub fn unregister_source(f: Source) {
+    SOURCES.lock().retain(|(g, _)| *g as usize != f as usize);
+}
+
+/// Forget the sources module `module` added (it's being unloaded).
+pub fn forget_module(module: &str) {
+    SOURCES.lock().retain(|(_, m)| m.as_deref() != Some(module));
 }

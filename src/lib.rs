@@ -153,8 +153,11 @@ pub mod fw_cfg;
 pub mod drm;
 pub mod evdev;
 pub mod module;
+/// Crates the kernel uses that modules use too (as palladiumos::spin...):
+/// modules are built against the kernel crate alone.
+pub use spin;
+pub use x86_64;
 pub mod initramfs;
-pub mod virtio_rng;
 pub mod virtio_input;
 pub mod virtio_console;
 pub mod virtio_9p;

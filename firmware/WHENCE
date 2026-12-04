@@ -1,0 +1,17 @@
+PalladiumOS firmware bundle (palladium-firmware)
+================================================
+
+Files in this folder go into the firmware bundle, which the bootloader
+loads with the kernel (the initramfs), and appear in /lib/firmware. Drivers
+load them with module::request_firmware("NAME"), as Linux's drivers load
+theirs from linux-firmware.
+
+Each file added here gets an entry below, as in linux-firmware's WHENCE:
+the driver that uses it, the file, where it came from (the exact source
+and version), and its license, with the license's text if it needs one.
+Files are only added when their license allows redistributing them.
+
+There are no firmware files yet: the drivers PalladiumOS has (virtio
+devices, AHCI and IDE disks, USB, AC'97 sound) don't need any.
+
+--------------------------------------------------------------------------

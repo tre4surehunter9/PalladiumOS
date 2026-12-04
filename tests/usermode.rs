@@ -45,12 +45,13 @@ fn main(boot_info: &'static mut BootInfo) -> ! {
     // The screen on the virtio GPU, as at boot (the runner gives this
     // kernel virtio-vga): X and /dev/fb0 are tested on it.
     let _ = palladiumos::virtio_gpu::init();
-    let _ = palladiumos::virtio_rng::init();
     let _ = palladiumos::virtio_input::init();
     let _ = palladiumos::block::mount_host();
     let _ = palladiumos::initramfs::from_boot_info(boot_info);
     palladiumos::net::init(); // loopback, and eth0 if QEMU has a card
     palladiumos::programs::install();
+    // (After /lib is there: /lib/modules is reached through it.)
+    let _ = palladiumos::module::coldplug(); // (the drivers: virtio_rng)
     // (After /bin is there: it links /bin/bash to /usr/bin/bash.)
     palladiumos::block::mount_system_disk(); // /usr: tcc's headers and libraries, if built
     palladiumos::block::mount_alpine_disk(); // /alpine: a 64 MiB scratch disk (target/test-scratch.img)
@@ -2062,20 +2063,40 @@ fn ipv6_sockets_work() {
 
 #[test_case]
 fn virtio_rng_gives_the_hosts_randomness() {
-    // (The usermode test kernel has QEMU's virtio-rng-pci.)
-    assert!(palladiumos::virtio_rng::present(), "no virtio-rng device");
+    // (The usermode test kernel has QEMU's virtio-rng-pci: its driver, a
+    // module, was loaded at boot for it, and added itself as a source.)
+    let _ = filesystem::make_dir("/tmp");
+    assert_eq!(sh("cat /proc/modules > /tmp/rngmod"), 0);
+    assert!(
+        file("/tmp/rngmod").contains("virtio_rng "),
+        "not loaded at boot: {:?}; log: {:?}; alias file: {:?}; virtio devices: {:?}; coldplug now: {:?}",
+        file("/tmp/rngmod"),
+        palladiumos::boot::log().lines().filter(|l| l.contains("module")).collect::<Vec<_>>(),
+        palladiumos::vfs::read_whole_file(&alloc::format!("/lib/modules/{}/modules.alias", palladiumos::VERSION)).map(|d| alloc::string::String::from_utf8_lossy(&d).into_owned()),
+        palladiumos::net::pci::scan().iter().filter_map(palladiumos::virtio::device_type).collect::<Vec<_>>(),
+        palladiumos::module::coldplug()
+    );
     // Mixed into zeros: the device's bytes alone. Two requests, different
     // and not all zero (a chance of 2^-1024 of failing by luck).
     let (mut a, mut b) = ([0u8; 128], [0u8; 128]);
-    palladiumos::virtio_rng::mix_into(&mut a);
-    palladiumos::virtio_rng::mix_into(&mut b);
+    assert_eq!(palladiumos::random::mix_sources(&mut a), 1, "one source");
+    palladiumos::random::mix_sources(&mut b);
     assert!(a.iter().any(|&x| x != 0) && a != b);
     // More than one buffer's worth in one go.
     let mut big = alloc::vec![0u8; 10000];
-    palladiumos::virtio_rng::mix_into(&mut big);
+    palladiumos::random::mix_sources(&mut big);
     assert!(big[9000..].iter().any(|&x| x != 0), "the end wasn't filled");
+    // Unloaded: no source; loaded again (its memory given back each time).
+    let before = frames_in_use();
+    for _ in 0..3 {
+        assert_eq!(sh("busybox rmmod virtio_rng && busybox modprobe virtio_rng"), 0);
+    }
+    assert!(frames_in_use() <= before + 4, "rmmod/modprobe kept {} pages", frames_in_use().saturating_sub(before));
+    assert_eq!(sh("busybox rmmod virtio_rng"), 0);
+    assert_eq!(palladiumos::random::mix_sources(&mut a), 0, "unloaded: no source");
+    assert_eq!(sh("busybox modprobe virtio_rng"), 0);
+    assert_eq!(palladiumos::random::mix_sources(&mut a), 1);
     // And programs get it through /dev/urandom.
-    let _ = filesystem::make_dir("/tmp");
     assert_eq!(sh("head -c 64 /dev/urandom | wc -c > /tmp/rng1"), 0);
     assert_eq!(file("/tmp/rng1").trim(), "64");
 }
@@ -2890,10 +2911,11 @@ fn xfs_disks_mount_and_read() {
     // XFS is a module (xfs.ko, in the initramfs): mounting loaded it, and
     // it can't be unloaded while a disk is mounted with it.
     assert_eq!(sh("cat /proc/modules > /tmp/xmod"), 0);
-    assert!(file("/tmp/xmod").starts_with("xfs "), "/proc/modules: {:?}", file("/tmp/xmod"));
+    let xfs_line = |m: &str| m.lines().find(|l| l.starts_with("xfs ")).map(alloc::string::String::from);
+    assert!(xfs_line(&file("/tmp/xmod")).is_some(), "/proc/modules: {:?}", file("/tmp/xmod"));
     // (BusyBox's rmmod says why but exits 0: what's loaded is what counts.)
     assert_eq!(sh("busybox rmmod xfs 2> /tmp/xrm; cat /proc/modules > /tmp/xmod"), 0);
-    assert!(file("/tmp/xmod").starts_with("xfs ") && file("/tmp/xmod").contains(" 1 - Live"), "still loaded, used once: {:?}", file("/tmp/xmod"));
+    assert!(xfs_line(&file("/tmp/xmod")).is_some_and(|l| l.contains(" 1 - Live")), "still loaded, used once: {:?}", file("/tmp/xmod"));
     assert!(file("/tmp/xrm").contains("busy"), "rmmod: {:?}", file("/tmp/xrm"));
     // The big file, all of it.
     let big = filesystem::read_bytes("/mnt/xfs/big.bin").expect("big.bin");
@@ -2956,7 +2978,7 @@ fn xfs_disks_mount_and_read() {
     // Unloaded once nothing's mounted, and its memory given back; loaded
     // again by insmod and modprobe; a file that isn't a module refused.
     assert_eq!(sh("busybox rmmod xfs && cat /proc/modules > /tmp/xmod"), 0);
-    assert_eq!(file("/tmp/xmod"), "", "unloaded");
+    assert!(xfs_line(&file("/tmp/xmod")).is_none(), "unloaded: {:?}", file("/tmp/xmod"));
     let before = frames_in_use();
     for _ in 0..3 {
         assert_eq!(sh("busybox insmod /lib/modules/*/xfs.ko && busybox rmmod xfs"), 0);
@@ -2968,7 +2990,7 @@ fn xfs_disks_mount_and_read() {
     setup_users();
     assert_ne!(sh("su user -c 'busybox insmod /lib/modules/*/xfs.ko' 2> /dev/null"), 0, "only root");
     assert_eq!(sh("cat /proc/modules > /tmp/xmod"), 0);
-    assert_eq!(file("/tmp/xmod"), "");
+    assert!(xfs_line(&file("/tmp/xmod")).is_none(), "{:?}", file("/tmp/xmod"));
     assert!(only_kernel_left(), "{:?}", process::list());
 }
 
