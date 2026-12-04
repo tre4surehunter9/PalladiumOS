@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<!-- PalladiumOS's labwc settings (yours: ~/.config/labwc/rc.xml). -->
+<labwc_config>
+  <theme>
+    <cornerRadius>6</cornerRadius>
+    <font place="ActiveWindow"><name>DejaVu Sans</name><size>10</size><weight>bold</weight></font>
+    <font place="InactiveWindow"><name>DejaVu Sans</name><size>10</size></font>
+    <font place="MenuItem"><name>DejaVu Sans</name><size>10</size></font>
+    <font place="OnScreenDisplay"><name>DejaVu Sans</name><size>10</size></font>
+  </theme>
+  <keyboard>
+    <default />
+    <keybind key="W-Return"><action name="Execute" command="foot" /></keybind>
+    <keybind key="W-S-e"><action name="Exit" /></keybind>
+    <keybind key="W-space"><action name="ShowMenu" menu="root-menu" /></keybind>
+  </keyboard>
+  <mouse>
+    <default />
+  </mouse>
+</labwc_config>

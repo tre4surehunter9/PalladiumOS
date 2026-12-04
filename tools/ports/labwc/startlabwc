@@ -1,0 +1,22 @@
+#!/bin/sh
+# startlabwc: start labwc (a Wayland compositor in the style of Openbox) on
+# the screen, as startweston starts Weston. Right-click the desktop for the
+# menu; Super+Enter opens a terminal (foot); Alt+Tab switches windows; the
+# menu's Exit (or Super+Shift+E) ends it. X programs run in it too
+# (Xwayland). Not as root, seatd-launch opens the screen and input devices
+# for it. PalladiumOS's settings: /usr/etc/xdg/labwc (yours, which win:
+# ~/.config/labwc: rc.xml, menu.xml, autostart, environment).
+if [ -z "$XDG_RUNTIME_DIR" ]; then
+    XDG_RUNTIME_DIR="/tmp/runtime-$(id -u)"
+    export XDG_RUNTIME_DIR
+fi
+mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+XDG_CONFIG_DIRS="/etc/xdg:/usr/etc/xdg"
+# (wlroots' own idea of where Xwayland is: the build machine's path.)
+WLR_XWAYLAND=/usr/bin/Xwayland
+export XDG_CONFIG_DIRS WLR_XWAYLAND
+if [ "$(id -u)" = 0 ]; then
+    exec labwc "$@"
+else
+    exec seatd-launch -- labwc "$@"
+fi

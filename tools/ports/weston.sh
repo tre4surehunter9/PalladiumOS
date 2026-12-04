@@ -97,9 +97,10 @@ autotools_port() {
     stamp "$name"
 }
 
-# ---- wayland-scanner, for this machine (wayland 1.23.1, signed by Simon Ser).
-fetch wayland-1.23.1 https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.23.1/downloads/wayland-1.23.1.tar.xz \
-    864fb2a8399e2d0ec39d56e9d9b753c093775beadc6022ce81f441929a81e5ed
+# ---- wayland-scanner, for this machine (wayland 1.26.0: its SHA-512 is the
+# one Alpine's wayland pins; the versions below too, unless said).
+fetch wayland-1.26.0 https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz \
+    64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3
 if ! done_ scanner; then
     rm -rf build-host
     meson setup build-host --prefix="$HOST" --libdir=lib -Dlibraries=false -Ddocumentation=false -Ddtd_validation=false \
@@ -117,44 +118,44 @@ fi
 
 # ---- libwayland (client, server, cursor, egl stub).
 if ! done_ wayland; then
-    fetch wayland-1.23.1 https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.23.1/downloads/wayland-1.23.1.tar.xz \
-        864fb2a8399e2d0ec39d56e9d9b753c093775beadc6022ce81f441929a81e5ed
+    fetch wayland-1.26.0 https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz \
+        64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3
     meson_port wayland -Dscanner=false -Dtests=false -Ddocumentation=false -Ddtd_validation=false
 fi
 
-# ---- wayland-protocols 1.38 (XML only: xdg-shell and the others).
+# ---- wayland-protocols 1.49 (XML only: xdg-shell and the others).
 if ! done_ wayland-protocols; then
-    fetch wayland-protocols-1.38 https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.38/downloads/wayland-protocols-1.38.tar.xz \
-        ff17292c05159d2b20ce6cacfe42d7e31a28198fa1429a769b03af7c38581dbe
+    fetch wayland-protocols-1.49 https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.49/downloads/wayland-protocols-1.49.tar.xz \
+        ec4c8f74942d6dff7ace8b4ce4764f0ef9ff618a935d974ea77edee2ad240b14
     meson_port wayland-protocols -Dtests=false
 fi
 
-# ---- pixman 0.44.2 (Weston's renderer draws with it).
+# ---- pixman 0.46.4 (Weston's and labwc's renderers draw with it).
 if ! done_ pixman; then
-    fetch pixman-0.44.2 https://cairographics.org/releases/pixman-0.44.2.tar.gz \
-        6349061ce1a338ab6952b92194d1b0377472244208d47ff25bef86fc71973466
+    fetch pixman-0.46.4 https://xorg.freedesktop.org/releases/individual/lib/pixman-0.46.4.tar.xz \
+        a098c33924754ad43f981b740f6d576c70f9ed1006e12221b1845431ebce1239
     meson_port pixman -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled -Dopenmp=disabled
 fi
 
 # ---- xkeyboard-config 2.43 (the keymaps, /usr/share/X11/xkb) and
-# libxkbcommon 1.7.0 (reads them: keys to characters for Wayland programs).
+# libxkbcommon 1.13.2 (reads them: keys to characters for Wayland programs).
 if ! done_ xkeyboard-config; then
     fetch xkeyboard-config-2.43 https://www.x.org/releases/individual/data/xkeyboard-config/xkeyboard-config-2.43.tar.xz \
         c810f362c82a834ee89da81e34cd1452c99789339f46f6037f4b9e227dd06c01
     meson_port xkeyboard-config -Dxorg-rules-symlinks=true
 fi
 if ! done_ libxkbcommon; then
-    fetch libxkbcommon-1.7.0 https://xkbcommon.org/download/libxkbcommon-1.7.0.tar.xz \
-        65782f0a10a4b455af9c6baab7040e2f537520caa2ec2092805cdfd36863b247
+    fetch libxkbcommon-xkbcommon-1.13.2 https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.2.tar.gz \
+        acc4d5f7c3cbba5f9f8d08d8bdbeede84ecede46792f47929aa9321873385528
     meson_port libxkbcommon -Denable-x11=false -Denable-wayland=false -Denable-docs=false -Denable-tools=false \
         -Denable-xkbregistry=false -Denable-bash-completion=false -Dxkb-config-root=/usr/share/X11/xkb \
         -Dx-locale-root=/usr/share/X11/locale
 fi
 
-# ---- libdrm 2.4.124 (no GPU drivers: just the KMS calls).
+# ---- libdrm 2.4.134 (no GPU drivers: just the KMS calls).
 if ! done_ libdrm; then
-    fetch libdrm-2.4.124 https://dri.freedesktop.org/libdrm/libdrm-2.4.124.tar.xz \
-        ac36293f61ca4aafaf4b16a2a7afff312aa4f5c37c9fbd797de9e3c0863ca379
+    fetch libdrm-libdrm-2.4.134 https://gitlab.freedesktop.org/mesa/libdrm/-/archive/libdrm-2.4.134/libdrm-libdrm-2.4.134.tar.gz \
+        28af861f62e7a2c3a48c5ff2ad4d01cf440a419f7f877de5caa7f73d3afa5367
     meson_port libdrm -Dintel=disabled -Dradeon=disabled -Damdgpu=disabled -Dnouveau=disabled -Dvmwgfx=disabled \
         -Domap=disabled -Dexynos=disabled -Dfreedreno=disabled -Dtegra=disabled -Dvc4=disabled -Detnaviv=disabled \
         -Dcairo-tests=disabled -Dman-pages=disabled -Dvalgrind=disabled -Dtests=false -Dinstall-test-programs=false
@@ -208,7 +209,7 @@ if ! done_ libdisplay-info; then
 fi
 
 # ---- For Weston's shell and clients (they draw with cairo): zlib 1.3.1,
-# libpng 1.6.59, expat 2.6.4, FreeType 2.13.3, Fontconfig 2.15.0, cairo
+# libpng 1.6.59, expat 2.6.4, FreeType 2.13.3, Fontconfig 2.18.4, cairo
 # 1.18.2, and the DejaVu fonts 2.37 (/usr/share/fonts/dejavu).
 if ! done_ zlib; then
     fetch zlib-1.3.1 https://zlib.net/fossils/zlib-1.3.1.tar.gz \
@@ -235,8 +236,8 @@ if ! done_ freetype; then
     meson_port freetype -Dharfbuzz=disabled -Dpng=enabled -Dzlib=enabled -Dbrotli=disabled -Dbzip2=disabled -Dtests=disabled
 fi
 if ! done_ fontconfig; then
-    fetch fontconfig-2.15.0 https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.15.0.tar.xz \
-        63a0658d0e06e0fa886106452b58ef04f21f58202ea02a94c39de0d3335d7c0e
+    fetch fontconfig-2.18.4 https://gitlab.freedesktop.org/api/v4/projects/890/packages/generic/fontconfig/2.18.4/fontconfig-2.18.4.tar.xz \
+        95013637eff5f81d4871dd16cd098c273264c16d0f9f0b27cc43b81b2794bee3
     meson_port fontconfig -Ddoc=disabled -Dtests=disabled -Dtools=disabled -Dcache-build=disabled -Dnls=disabled \
         --sysconfdir=/etc --localstatedir=/var
 fi

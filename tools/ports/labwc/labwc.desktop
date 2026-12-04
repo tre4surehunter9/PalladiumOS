@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=labwc
+Comment=Wayland: labwc, in the style of Openbox (X programs run in it too)
+Exec=startlabwc
+Type=Application

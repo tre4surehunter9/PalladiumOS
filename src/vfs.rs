@@ -134,6 +134,8 @@ enum Kind {
     Mixer,
     /// /dev/rtc0: the CMOS clock's ioctls (rtc.rs)
     Rtc,
+    /// A dumb buffer as a dma-buf file (DRM's PRIME export): its handle.
+    DmaBuf(u32),
     /// /dev/input/eventN: an input device's events (its own queue).
     Evdev(Arc<crate::evdev::Client>),
     /// /dev/dri/card0: DRM/KMS (its events: page flips).
@@ -229,6 +231,7 @@ fn handle(kind: Kind) -> Handle {
         Kind::Dsp(_) => "/dev/dsp".to_string(),
         Kind::Mixer => "/dev/mixer".to_string(),
         Kind::Rtc => "/dev/rtc0".to_string(),
+        Kind::DmaBuf(_) => "anon_inode:dmabuf".to_string(),
         Kind::Evdev(c) => alloc::format!("/dev/input/event{}", c.device()),
         Kind::Drm(_) => "/dev/dri/card0".to_string(),
     };
@@ -1140,7 +1143,7 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> i64 {
                     Kind::PipeRead(_) => (O_RDONLY | nb) as i64,
                     Kind::Dir { .. } => O_RDONLY as i64,
                     Kind::Mouse => (O_RDWR | nb | if desc.async_io { O_ASYNC } else { 0 }) as i64,
-                    Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Fb | Kind::Dsp(_) | Kind::Mixer | Kind::Rtc | Kind::Evdev(_) | Kind::Drm(_) => (O_RDWR | nb) as i64,
+                    Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Fb | Kind::Dsp(_) | Kind::Mixer | Kind::Rtc | Kind::DmaBuf(_) | Kind::Evdev(_) | Kind::Drm(_) => (O_RDWR | nb) as i64,
                 }
             }
             // Record locks: granted (see sys_flock). F_GETLK reports
@@ -1281,6 +1284,7 @@ pub fn sys_read(fd: u64, buf: &mut [u8]) -> i64 {
         }
         Kind::Dsp(_) | Kind::Mixer => -EINVAL, // (no recording)
         Kind::Rtc => -EINVAL, // (no alarm interrupts to read: just the ioctls)
+        Kind::DmaBuf(_) => -EINVAL,
         Kind::Evdev(c) => {
             let c = c.clone();
             let nonblocking = desc.nonblocking;
@@ -1459,7 +1463,7 @@ pub fn write_handle(h: &Handle, bytes: &[u8]) -> i64 {
             drop(desc); // (not held while waiting for the card)
             crate::sound::write(bytes, nonblocking)
         }
-        Kind::Mixer | Kind::Rtc => -EINVAL,
+        Kind::Mixer | Kind::Rtc | Kind::DmaBuf(_) => -EINVAL,
         Kind::Evdev(_) => crate::evdev::write(bytes),
         Kind::Drm(_) => -EINVAL,
     }
@@ -1502,7 +1506,7 @@ pub fn sys_lseek(fd: u64, delta: u64, whence: u64) -> i64 {
         }
         Kind::Dir { .. } => -EINVAL,
         Kind::Null | Kind::Zero | Kind::Random => 0,
-        Kind::Console | Kind::PipeRead(_) | Kind::PipeWrite(_) | Kind::Socket(_) | Kind::Pty { .. } | Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer | Kind::Rtc | Kind::Evdev(_) | Kind::Drm(_) => -ESPIPE,
+        Kind::Console | Kind::PipeRead(_) | Kind::PipeWrite(_) | Kind::Socket(_) | Kind::Pty { .. } | Kind::EventFd(_) | Kind::Epoll(_) | Kind::TimerFd(_) | Kind::SignalFd(_) | Kind::Inotify(_) | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer | Kind::Rtc | Kind::DmaBuf(_) | Kind::Evdev(_) | Kind::Drm(_) => -ESPIPE,
         Kind::Fb => {
             let size = crate::vga_buffer::framebuffer().map_or(0, |f| f.1) as i64;
             let base = match whence {
@@ -1606,7 +1610,7 @@ pub fn sys_fstat(fd: u64, out: &mut [u8]) -> i64 {
     };
     let desc = h.lock();
     match &desc.kind {
-        Kind::Console | Kind::Null | Kind::Zero | Kind::Random | Kind::Fb | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer | Kind::Rtc => {
+        Kind::Console | Kind::Null | Kind::Zero | Kind::Random | Kind::Fb | Kind::Mouse | Kind::Dsp(_) | Kind::Mixer | Kind::Rtc | Kind::DmaBuf(_) => {
             fill_stat(out, 0, 0, S_IFCHR | 0o666, 1, 0, 0);
             0
         }
@@ -3214,6 +3218,20 @@ fn wake_key_of(fd: i32) -> Option<u64> {
         Kind::Console => crate::process::CONSOLE_KEY,
         _ => return None,
     })
+}
+
+/// A dma-buf file for DRM buffer `handle` (PRIME export).
+pub fn new_dmabuf_fd(handle: u32, cloexec: bool) -> Result<u64, i64> {
+    let h = self::handle(Kind::DmaBuf(handle));
+    with_process(|p| alloc_fd(p, h, cloexec)).map(|fd| fd as u64)
+}
+
+/// The DRM buffer a dma-buf file is (PRIME import).
+pub fn dmabuf_handle(fd: i32) -> Result<u32, i64> {
+    match &get(fd as u64)?.lock().kind {
+        Kind::DmaBuf(h) => Ok(*h),
+        _ => Err(EINVAL),
+    }
 }
 
 /// epoll_create1(flags: EPOLL_CLOEXEC), and epoll_create(size)

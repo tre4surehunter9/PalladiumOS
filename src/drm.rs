@@ -46,6 +46,11 @@ const CURSOR_PLANE: u32 = 5;
 const CURSOR_SIZE: u32 = 64;
 /// The plane's "type" property (an enum: Overlay 0, Primary 1, Cursor 2).
 const PROP_TYPE: u32 = 10;
+/// The connector's "DPMS" (On, Standby, Suspend, Off): wlroots turns the
+/// output on with it. Kept, but the screen has no power states to change.
+const PROP_DPMS: u32 = 11;
+const DRM_MODE_OBJECT_CONNECTOR: u32 = 0xc0c0_c0c0;
+static DPMS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 const DRM_MODE_OBJECT_PLANE: u32 = 0xeeee_eeee;
 const DRM_MODE_PROP_IMMUTABLE: u32 = 1 << 2;
 const DRM_MODE_PROP_ENUM: u32 = 1 << 3;
@@ -531,6 +536,31 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
             Ok(())
         }
         0x11 => Ok(()), // DRM_IOCTL_AUTH_MAGIC: everyone's authenticated
+        0x2d => {
+            // DRM_IOCTL_PRIME_HANDLE_TO_FD: a dumb buffer as a dma-buf file
+            // (wlroots hands its buffers to the display side this way).
+            need(a, 12)?;
+            let handle = u32::from_le_bytes(a[0..4].try_into().unwrap());
+            let flags = u32::from_le_bytes(a[4..8].try_into().unwrap());
+            if !STATE.lock().buffers.contains_key(&handle) {
+                return Err(ENOENT);
+            }
+            let fd = crate::vfs::new_dmabuf_fd(handle, flags & 0x80000 != 0)?; // DRM_CLOEXEC
+            a[8..12].copy_from_slice(&(fd as i32).to_le_bytes());
+            Ok(())
+        }
+        0x2e => {
+            // DRM_IOCTL_PRIME_FD_TO_HANDLE: the buffer a dma-buf file is
+            // (the same handle: every buffer is the device's).
+            need(a, 12)?;
+            let fd = i32::from_le_bytes(a[8..12].try_into().unwrap());
+            let handle = crate::vfs::dmabuf_handle(fd)?;
+            if !STATE.lock().buffers.contains_key(&handle) {
+                return Err(ENOENT);
+            }
+            put_u32(a, 0, handle);
+            Ok(())
+        }
         0x09 => Ok(()), // DRM_IOCTL_GEM_CLOSE (dumb buffers go with DESTROY_DUMB)
         0x0c => {
             // DRM_IOCTL_GET_CAP
@@ -540,7 +570,7 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
                 0x2 => 0,         // DRM_CAP_VBLANK_HIGH_CRTC
                 0x3 => 32,        // DRM_CAP_DUMB_PREFERRED_DEPTH
                 0x4 => 0,         // DRM_CAP_DUMB_PREFER_SHADOW
-                0x5 => 0,         // DRM_CAP_PRIME
+                0x5 => 3,         // DRM_CAP_PRIME: import and export (dumb buffers as dma-bufs)
                 0x6 => 1,         // DRM_CAP_TIMESTAMP_MONOTONIC
                 0x7 => 0,         // DRM_CAP_ASYNC_PAGE_FLIP
                 0x8 | 0x9 => 64,  // DRM_CAP_CURSOR_WIDTH, _HEIGHT
@@ -706,15 +736,17 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
         }
         0xAA => {
             // DRM_IOCTL_MODE_GETPROPERTY: struct drm_mode_get_property. The
-            // only property: the plane's "type", an immutable enum.
+            // properties: the planes' "type", an immutable enum, and the
+            // connector's "DPMS".
             need(a, 64)?;
-            if u32_at(a, 16) != PROP_TYPE {
-                return Err(ENOENT);
-            }
-            let enums: [(u64, &str); 3] = [(0, "Overlay"), (1, "Primary"), (2, "Cursor")];
-            put_u32(a, 20, DRM_MODE_PROP_ENUM | DRM_MODE_PROP_IMMUTABLE);
+            let (name, flags, enums): (&str, u32, &[(u64, &str)]) = match u32_at(a, 16) {
+                PROP_TYPE => ("type", DRM_MODE_PROP_ENUM | DRM_MODE_PROP_IMMUTABLE, &[(0, "Overlay"), (1, "Primary"), (2, "Cursor")]),
+                PROP_DPMS => ("DPMS", DRM_MODE_PROP_ENUM, &[(0, "On"), (1, "Standby"), (2, "Suspend"), (3, "Off")]),
+                _ => return Err(ENOENT),
+            };
+            put_u32(a, 20, flags);
             a[24..56].fill(0);
-            a[24..28].copy_from_slice(b"type");
+            a[24..24 + name.len()].copy_from_slice(name.as_bytes());
             let (values_ptr, blobs_ptr) = (u64_at(a, 0), u64_at(a, 8));
             let (room_values, room_blobs) = (u32_at(a, 56), u32_at(a, 60));
             if values_ptr != 0 && room_values as usize >= enums.len() {
@@ -736,7 +768,30 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
             put_u32(a, 60, enums.len() as u32);
             Ok(())
         }
-        0xAB | 0xAC => Err(EINVAL), // SETPROPERTY, GETPROPBLOB: none
+        0xAB => {
+            // DRM_IOCTL_MODE_SETPROPERTY (a connector's): value, prop_id,
+            // connector_id. Only DPMS.
+            need(a, 16)?;
+            let (value, prop, conn) = (u64_at(a, 0), u32_at(a, 8), u32_at(a, 12));
+            master(&STATE.lock(), c)?;
+            if prop != PROP_DPMS || conn != CONNECTOR || value > 3 {
+                return Err(EINVAL);
+            }
+            DPMS.store(value, core::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+        0xBA => {
+            // DRM_IOCTL_MODE_OBJ_SETPROPERTY: value, prop_id, obj_id, obj_type.
+            need(a, 20)?;
+            let (value, prop, obj) = (u64_at(a, 0), u32_at(a, 8), u32_at(a, 12));
+            master(&STATE.lock(), c)?;
+            if prop != PROP_DPMS || obj != CONNECTOR || value > 3 {
+                return Err(EINVAL);
+            }
+            DPMS.store(value, core::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+        0xAC => Err(EINVAL), // GETPROPBLOB: no blobs
         0xAD => {
             // DRM_IOCTL_MODE_GETFB: struct drm_mode_fb_cmd
             need(a, 28)?;
@@ -925,13 +980,23 @@ fn handle(c: &Client, nr: u64, a: &mut [u8]) -> Result<(), i64> {
             // (Primary); nothing else has any.
             need(a, 32)?;
             let (obj, kind) = (u32_at(a, 20), u32_at(a, 24));
-            if kind == DRM_MODE_OBJECT_PLANE && (obj == PLANE || obj == CURSOR_PLANE) {
+            // (Type 0, DRM_MODE_OBJECT_ANY: whatever object the id is, as
+            // Linux takes it; wlroots asks so.)
+            if (kind == DRM_MODE_OBJECT_PLANE || kind == 0) && (obj == PLANE || obj == CURSOR_PLANE) {
                 let (props_ptr, values_ptr, room) = (u64_at(a, 0), u64_at(a, 8), u32_at(a, 16));
                 if room >= 1 && props_ptr != 0 && values_ptr != 0 {
                     give_ids(props_ptr, room, &[PROP_TYPE])?;
                     let out = unsafe { user_slice_mut(values_ptr, 8) }.ok_or(EFAULT)?;
                     let kind: u64 = if obj == PLANE { 1 } else { 2 }; // Primary, Cursor
                     out.copy_from_slice(&kind.to_le_bytes());
+                }
+                put_u32(a, 16, 1);
+            } else if (kind == DRM_MODE_OBJECT_CONNECTOR || kind == 0) && obj == CONNECTOR {
+                let (props_ptr, values_ptr, room) = (u64_at(a, 0), u64_at(a, 8), u32_at(a, 16));
+                if room >= 1 && props_ptr != 0 && values_ptr != 0 {
+                    give_ids(props_ptr, room, &[PROP_DPMS])?;
+                    let out = unsafe { user_slice_mut(values_ptr, 8) }.ok_or(EFAULT)?;
+                    out.copy_from_slice(&DPMS.load(core::sync::atomic::Ordering::Relaxed).to_le_bytes());
                 }
                 put_u32(a, 16, 1);
             } else {
@@ -961,7 +1026,8 @@ fn add_fb(c: &Client, handle: u32, w: u32, h: u32, pitch: u32, offset: u32) -> R
 /// /sys entries, as Linux's (what libudev and Weston look for):
 /// /sys/devices/virtual/drm/card0 (dev, uevent with DEVNAME=dri/card0 and
 /// DEVTYPE=drm_minor) with its connector card0-Virtual-1 in it, and
-/// /sys/class/drm/card0 and /sys/dev/char/226:0 pointing at it.
+/// /sys/class/drm/card0 and /sys/dev/char/226:0 pointing at it, and its
+/// device, /sys/devices/platform/simple-framebuffer.0.
 pub fn populate_sysfs() {
     use crate::filesystem::{make_dir, write_file};
     if !present() {
@@ -984,6 +1050,23 @@ pub fn populate_sysfs() {
     let _ = crate::mounts::symlink("../../devices/virtual/drm/card0", "/sys/class/drm/card0");
     let _ = crate::mounts::symlink("../../devices/virtual/drm/card0/card0-Virtual-1", "/sys/class/drm/card0-Virtual-1");
     let _ = crate::mounts::symlink("../../devices/virtual/drm/card0", "/sys/dev/char/226:0");
+    // The device the card belongs to, as Linux's simpledrm shows it (a
+    // platform device, simple-framebuffer.0, with drm/card0 in it): libdrm
+    // finds a DRM file's node name there (drmGetDeviceNameFromFd2, which
+    // wlroots calls), and the bus from its subsystem and uevent.
+    let fb = "/sys/devices/platform/simple-framebuffer.0";
+    for d in ["/sys/devices/platform", fb, "/sys/bus", "/sys/bus/platform", "/sys/bus/platform/devices"] {
+        let _ = make_dir(d);
+    }
+    let _ = make_dir(&alloc::format!("{fb}/drm"));
+    let _ = crate::mounts::symlink("../../../virtual/drm/card0", &alloc::format!("{fb}/drm/card0"));
+    let _ = crate::mounts::symlink("../../../platform/simple-framebuffer.0", &alloc::format!("{card}/device"));
+    let _ = crate::mounts::symlink("../../../bus/platform", &alloc::format!("{fb}/subsystem"));
+    let _ = crate::mounts::symlink("../../../devices/platform/simple-framebuffer.0", "/sys/bus/platform/devices/simple-framebuffer.0");
+    let _ = write_file(
+        &alloc::format!("{fb}/uevent"),
+        "DRIVER=simple-framebuffer\nOF_FULLNAME=/framebuffer\nOF_COMPATIBLE_0=simple-framebuffer\nOF_COMPATIBLE_N=1\nMODALIAS=platform:simple-framebuffer\n",
+    );
 }
 
 /// Frames shown by page flips so far (the vblank sequence), for tests.
