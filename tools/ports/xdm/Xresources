@@ -1,0 +1,28 @@
+! The login screen's look (XDM's greeter: xlogin). Core X fonts (no Xft).
+xlogin*greeting:	PalladiumOS
+xlogin*namePrompt:	Login:\040
+xlogin*passwdPrompt:	Password:\040
+xlogin*fail:		Login incorrect
+xlogin*greetFont:	-adobe-helvetica-bold-r-normal--24-*-*-*-*-*-iso8859-1
+xlogin*font:		-adobe-helvetica-medium-r-normal--14-*-*-*-*-*-iso8859-1
+xlogin*promptFont:	-adobe-helvetica-bold-r-normal--14-*-*-*-*-*-iso8859-1
+xlogin*failFont:	-adobe-helvetica-bold-r-normal--14-*-*-*-*-*-iso8859-1
+xlogin*background:	#f2f2f2
+xlogin*foreground:	#202020
+xlogin*greetColor:	#2a5d8f
+xlogin*failColor:	#c0392b
+xlogin*promptColor:	#202020
+xlogin*borderWidth:	1
+xlogin*frameWidth:	6
+xlogin*innerFramesWidth: 2
+xlogin*shdColor:	#9a9a9a
+xlogin*hiColor:		#ffffff
+xlogin*useShape:	false
+! PalladiumOS's accounts have no password until `passwd` sets one: they
+! log in here as at the console. Root may log in too.
+xlogin*allowNullPasswd:	true
+xlogin*allowRootLogin:	true
+xlogin*echoPasswd:	true
+xlogin*echoPasswdChar:	*
+! (XDM's keys: Enter logs in, F1 instead: a failsafe session (an xterm),
+! Ctrl+R restarts the X server.)

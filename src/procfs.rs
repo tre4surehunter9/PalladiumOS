@@ -38,12 +38,12 @@ const BUS_INPUT_DIR: Ino = 22;
 const INPUT_DEVICES: Ino = 23;
 /// System files: (name, inode).
 const SYSTEM: &[(&str, Ino)] =
-    &[("cmdline", 11), ("cpuinfo", 3), ("diskstats", 17), ("kmsg", 9), ("loadavg", 4), ("meminfo", 5), ("mounts", 6), ("sound", 12), ("stat", 10), ("uptime", 7), ("version", 8)];
+    &[("cmdline", 11), ("cpuinfo", 3), ("diskstats", 17), ("filesystems", 24), ("kmsg", 9), ("loadavg", 4), ("meminfo", 5), ("mounts", 6), ("sound", 12), ("stat", 10), ("uptime", 7), ("version", 8)];
 
 // Files in /proc/PID: (name, number).
 const P_DIR: u64 = 0;
 const P_FILES: &[(&str, u64)] =
-    &[("cmdline", 1), ("cwd", 2), ("exe", 3), ("fd", 4), ("stat", 5), ("statm", 7), ("status", 6), ("task", 8)];
+    &[("cmdline", 1), ("cwd", 2), ("environ", 9), ("exe", 3), ("fd", 4), ("stat", 5), ("statm", 7), ("status", 6), ("task", 8)];
 const P_FD_DIR: u64 = 4;
 /// /proc/PID/task: the process's threads, each entry the same as /proc/TID
 /// (htop reads processes through it).
@@ -80,6 +80,8 @@ impl ProcFs {
                     s.push('\0');
                     s
                 }
+                // environ: the environment it started with, NUL-separated.
+                9 => p.env.iter().map(|e| alloc::format!("{e}\0")).collect(),
                 5 => stat_line(&p),
                 6 => status(&p),
                 // statm: size, resident, shared, text, lib, data, dt (pages)
@@ -123,6 +125,8 @@ impl ProcFs {
             17 => diskstats(),
             FILE_NR => file_nr(),
             INPUT_DEVICES => crate::evdev::proc_devices(),
+            // The filesystems the kernel has ("nodev": no disk under it).
+            24 => String::from("nodev\tsysfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\ttmpfs\nnodev\tmemfs\nnodev\t9p\n\text2\n"),
             16 => net_route(),
             _ => return Err(EINVAL),
         })
@@ -356,6 +360,7 @@ impl FileSystem for ProcFs {
             match file {
                 P_DIR | P_FD_DIR | P_TASK_DIR => (FileType::Dir, 0o555),
                 2 | 3 => (FileType::Symlink, 0o777),
+                9 => (FileType::File, 0o400), // (environ: its owner's only, as on Linux)
                 f if f >= P_FD_BASE => {
                     if !p.fds.iter().any(|(n, _)| *n as u64 == f - P_FD_BASE) {
                         return Err(ENOENT);

@@ -1,0 +1,3 @@
+#!/bin/dash
+# After a login, before the session (as root): nothing to do here.
+exit 0

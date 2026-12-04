@@ -1,0 +1,19 @@
+#!/usr/sbin/openrc-run
+# Copyright (c) 2026 tre4surehunter9
+# The system log (BusyBox's syslogd): programs' messages (logger, Dropbear,
+# crond, ntpd...) in /var/log/messages. Settings: /etc/conf.d/syslog.
+
+description="System log (BusyBox syslogd)"
+command="/bin/busybox"
+command_args="syslogd -n ${SYSLOGD_OPTS}"
+supervisor=supervise-daemon
+
+depend() {
+	need localmount
+	after bootmisc
+	provide logger
+}
+
+start_pre() {
+	checkpath -d -m 0755 /var/log
+}

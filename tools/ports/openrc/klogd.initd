@@ -1,0 +1,12 @@
+#!/usr/sbin/openrc-run
+# Copyright (c) 2026 tre4surehunter9
+# The kernel's messages (dmesg) into the system log (BusyBox's klogd).
+
+description="Kernel messages into the system log (BusyBox klogd)"
+command="/bin/busybox"
+command_args="klogd -n"
+supervisor=supervise-daemon
+
+depend() {
+	need syslog
+}

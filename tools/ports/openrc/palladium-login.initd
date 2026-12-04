@@ -1,0 +1,19 @@
+#!/usr/sbin/openrc-run
+# Copyright (c) 2026 tre4surehunter9
+# A login on the screen's console (tty1), started again when it ends
+# (supervise-daemon watches it): PalladiumOS's /bin/login, in a session of
+# its own with the console as its terminal. (The virtio console's login is
+# the kernel's.)
+
+description="Login on the console"
+command="/bin/dash"
+command_args="-c 'exec setsid -c login </dev/tty1 >/dev/tty1 2>&1'"
+supervisor=supervise-daemon
+respawn_delay=1
+respawn_max=0
+
+depend() {
+	# Last, after every other service (local too), so their messages come
+	# before its prompt, not over it.
+	after *
+}

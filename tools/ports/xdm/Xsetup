@@ -1,0 +1,4 @@
+#!/bin/dash
+# Before the login screen (as root): the background.
+xsetroot -solid '#2b3a4a' 2>/dev/null
+exit 0

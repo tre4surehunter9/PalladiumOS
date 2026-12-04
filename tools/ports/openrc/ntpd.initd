@@ -1,0 +1,16 @@
+#!/usr/sbin/openrc-run
+# Copyright (c) 2026 tre4surehunter9
+# The clock kept right over the network (BusyBox's ntpd): the date set from
+# NTP servers, then kept in step. Settings: /etc/conf.d/ntpd.
+#   rc-update add ntpd default
+
+description="Network time (BusyBox ntpd)"
+command="/bin/busybox"
+command_args="ntpd -n ${NTPD_OPTS}"
+supervisor=supervise-daemon
+respawn_delay=10
+respawn_period=300
+
+depend() {
+	use logger dns
+}

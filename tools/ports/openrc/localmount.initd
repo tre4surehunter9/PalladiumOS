@@ -1,0 +1,30 @@
+#!/usr/sbin/openrc-run
+# Copyright (c) 2026 tre4surehunter9
+# PalladiumOS's localmount: the disks in /etc/fstab mounted at boot (BusyBox's
+# mount -a), unmounted at shutdown. (The kernel mounts /, /usr, /proc, /dev
+# and the rest itself: fstab is for the disks you add.) Instead of OpenRC's
+# own, which checks and remounts the root disk first.
+
+description="Mount the disks in /etc/fstab"
+
+depend() {
+	keyword -prefix
+}
+
+start() {
+	ebegin "Mounting the disks in /etc/fstab"
+	/bin/busybox mount -a -t noproc,nosysfs,nodevtmpfs,notmpfs
+	eend $? "Some disks in /etc/fstab didn't mount"
+}
+
+stop() {
+	# What fstab mounted, in reverse (the kernel's own mounts stay).
+	local dirs
+	dirs=$(/bin/busybox awk '!/^[ \t]*(#|$)/ && $2 != "/" && $4 !~ /noauto/ { print $2 }' /etc/fstab 2>/dev/null)
+	[ -n "$dirs" ] || return 0
+	ebegin "Unmounting the disks in /etc/fstab"
+	for d in $(echo "$dirs" | /bin/busybox tac); do
+		/bin/busybox grep -q " $d " /proc/mounts && /bin/busybox umount "$d"
+	done
+	eend 0
+}

@@ -167,6 +167,20 @@ fn make_disk_images(root: &std::path::Path, out_dir: &std::path::Path) {
     let scratch = target.join("test-scratch.img");
     let _ = fs::remove_file(&scratch);
     mke2fs(&scratch, "64M", None, &[]);
+    // An XFS disk for the tests (made by Linux's mkfs.xfs: see
+    // tools/make-xfs-fixture.sh), unpacked fresh every build.
+    println!("cargo:rerun-if-changed=tests/fixtures/xfs.img.gz");
+    let xfs = target.join("xfs-test.img");
+    let _ = fs::remove_file(&xfs);
+    let unpacked = Command::new("sh")
+        .arg("-c")
+        .arg(format!("gzip -dc '{}' > '{}'", root.join("tests/fixtures/xfs.img.gz").display(), xfs.display()))
+        .status()
+        .is_ok_and(|s| s.success());
+    if !unpacked {
+        println!("cargo:warning=couldn't unpack tests/fixtures/xfs.img.gz (gzip): the XFS test is skipped");
+        let _ = fs::remove_file(&xfs);
+    }
 
     // A small prefilled image the ext2 tests load into a RAM disk.
     let content = out_dir.join("ext2-test-content");

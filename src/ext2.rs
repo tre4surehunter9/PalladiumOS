@@ -32,7 +32,7 @@ use crate::block::{BlockDevice, SECTOR_SIZE};
 use crate::mounts::{FileSystem, FileType, FsResult, FsStats, Ino, Meta};
 use crate::syscall::{EEXIST, EFBIG, EINVAL, EIO, EISDIR, ENOENT, ENOTDIR, ENOTEMPTY, EPERM};
 
-const EROFS: i64 = 30;
+use crate::syscall::EROFS;
 const ENOSPC: i64 = 28;
 const ENAMETOOLONG: i64 = 36;
 
@@ -48,6 +48,7 @@ const S_IFDIR: u16 = 0x4000;
 const S_IFREG: u16 = 0x8000;
 const S_IFLNK: u16 = 0xA000;
 const S_IFSOCK: u16 = 0xC000;
+const S_IFIFO: u16 = 0x1000;
 /// Symlink targets shorter than this live in the inode itself.
 const FAST_SYMLINK_MAX: usize = 60;
 const INDEX_FL: u32 = 0x1000;
@@ -55,6 +56,7 @@ const INDEX_FL: u32 = 0x1000;
 const FT_REG: u8 = 1;
 const FT_DIR: u8 = 2;
 const FT_SOCK: u8 = 6;
+const FT_FIFO: u8 = 5;
 const FT_SYMLINK: u8 = 7;
 
 const CACHE_BLOCKS: usize = 1024;
@@ -755,6 +757,7 @@ impl Ext2 {
             FileType::Dir => FT_DIR,
             FileType::Symlink => FT_SYMLINK,
             FileType::Socket => FT_SOCK,
+            FileType::Fifo => FT_FIFO,
             _ => FT_REG,
         }
     }
@@ -764,6 +767,7 @@ impl Ext2 {
             S_IFDIR => FileType::Dir,
             S_IFLNK => FileType::Symlink,
             S_IFSOCK => FileType::Socket,
+            S_IFIFO => FileType::Fifo,
             _ => FileType::File,
         }
     }
@@ -1026,6 +1030,7 @@ impl FileSystem for Ext2 {
                 FT_REG => FileType::File,
                 FT_SYMLINK => FileType::Symlink,
                 FT_SOCK => FileType::Socket,
+                FT_FIFO => FileType::Fifo,
                 _ => self.meta(ino).map(|m| m.kind).unwrap_or(FileType::File),
             };
             out.push((name, ino, kind));
@@ -1042,7 +1047,7 @@ impl FileSystem for Ext2 {
         }
         // (Sockets too: a Unix socket's name, as bind makes them: seatd's in
         // /run.)
-        if !matches!(kind, FileType::File | FileType::Dir | FileType::Socket) {
+        if !matches!(kind, FileType::File | FileType::Dir | FileType::Socket | FileType::Fifo) {
             return Err(EINVAL);
         }
         let mut parent = self.inode(dir)?;
@@ -1262,6 +1267,10 @@ impl Ext2 {
             }
             FileType::Socket => {
                 wr16(&mut inode.raw, 0, S_IFSOCK | perm);
+                inode.set_links(1);
+            }
+            FileType::Fifo => {
+                wr16(&mut inode.raw, 0, S_IFIFO | perm);
                 inode.set_links(1);
             }
             _ => {

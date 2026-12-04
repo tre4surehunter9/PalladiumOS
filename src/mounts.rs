@@ -60,6 +60,8 @@ pub enum FileType {
     CharDevice(Device),
     /// A Unix-domain socket's name (made by bind).
     Socket,
+    /// A named pipe (made by mknod/mkfifo): opening it gives its pipe.
+    Fifo,
 }
 
 /// Filesystem usage, for statfs/df.
@@ -188,7 +190,13 @@ pub fn unmount(path: &str) -> FsResult<Box<dyn FileSystem>> {
     m.path = alloc::format!("\0unmounted:{}", path); // never matches a path
     let old = core::mem::replace(&mut m.fs, Box::new(crate::fdfs::Fdfs::new()));
     update_list(&mounts);
+    DEVICES.lock().retain(|(p, _)| p != path); // (its disk is free again)
     Ok(old)
+}
+
+/// Is the disk `device` (/dev/vdb...) mounted somewhere?
+pub fn device_in_use(device: &str) -> bool {
+    DEVICES.lock().iter().any(|(_, d)| d == device)
 }
 
 /// The device behind each disk's mount (path, /dev/hda...), for

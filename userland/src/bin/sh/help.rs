@@ -84,6 +84,8 @@ const CATEGORIES: &[(&str, &str, &[(&str, &str)])] = &[
             ("mount", "mounted filesystems (mount -t proc|tmpfs X DIR mounts)"),
             ("alpine", "Alpine Linux, where apk add installs packages (root)"),
             ("dmesg", "the boot log"),
+            ("logger", "a message to the system log (/var/log/messages)"),
+            ("crontab", "scheduled jobs: crontab -e (OpenRC's crond runs them)"),
             ("clear", "clear the screen"),
             ("about", "about PalladiumOS"),
             ("reboot", "restart"),

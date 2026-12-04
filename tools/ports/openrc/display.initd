@@ -1,0 +1,60 @@
+#!/usr/sbin/openrc-run
+# Copyright (c) 2026 tre4surehunter9
+# The screen's graphical side, started at boot and again if it ends
+# (supervise-daemon): XDM's login screen (a password, then your X session;
+# logging out comes back to it), or a desktop started for one account
+# without a login (X: startx; Wayland: startweston). Settings:
+# /etc/conf.d/display.
+#   rc-update add display default
+# The console's text login stays underneath (the X server or Weston has the
+# keyboard while it runs); the virtio console's and SSH logins work as ever.
+
+description="Graphical login (XDM) or desktop"
+supervisor=supervise-daemon
+respawn_delay=3
+respawn_max=0
+
+case "${DISPLAY_MANAGER:-xdm}" in
+	xdm)
+		command="/usr/bin/xdm"
+		command_args="-nodaemon"
+		;;
+	x11)
+		command="/bin/su"
+		command_args="- ${DISPLAY_USER:-user} -c startx"
+		;;
+	weston)
+		command="/bin/su"
+		command_args="- ${DISPLAY_USER:-user} -c startweston"
+		;;
+esac
+
+depend() {
+	need localmount
+	after bootmisc palladium-login
+	use logger
+}
+
+start_pre() {
+	case "${DISPLAY_MANAGER:-xdm}" in
+		xdm)
+			if [ ! -x /usr/bin/xdm ]; then
+				eerror "XDM isn't installed (tools/ports/xdm.sh)"
+				return 1
+			fi
+			checkpath -d -m 0755 /var/lib
+			checkpath -d -m 0700 /var/lib/xdm
+			checkpath -d -m 0755 /var/log
+			;;
+		x11 | weston)
+			if ! grep -q "^${DISPLAY_USER:-user}:" /etc/passwd; then
+				eerror "No account ${DISPLAY_USER:-user} (DISPLAY_USER in /etc/conf.d/display)"
+				return 1
+			fi
+			;;
+		*)
+			eerror "DISPLAY_MANAGER in /etc/conf.d/display: xdm, x11 or weston"
+			return 1
+			;;
+	esac
+}

@@ -419,6 +419,10 @@ fn test_extra_args(kernel: &Path, test: bool) -> Vec<&'static str> {
     for d in disks {
         args.extend(["-drive", d]);
     }
+    // The usermode tests' XFS disk (/dev/vdd), made by Linux's mkfs.xfs.
+    if virtio && Path::new("target/xfs-test.img").exists() {
+        args.extend(["-drive", "format=raw,file=target/xfs-test.img,if=virtio"]);
+    }
     let nic = if virtio { "virtio-net-pci,netdev=net0" } else { "rtl8139,netdev=net0" };
     args.extend(["-device", nic]);
     if virtio {

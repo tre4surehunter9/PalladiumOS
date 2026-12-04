@@ -312,9 +312,29 @@ fn start_userland_shell() {
     // login asks who you are and starts your shell; when you log out, it
     // starts again. Ctrl-D at the login prompt (status 99) opens the kernel
     // shell. Without /bin/login, start sh directly.
+    use alloc::string::ToString;
     use palladiumos::{boot_failed, boot_info, boot_ok};
     const TO_KERNEL_SHELL: i32 = 99;
     let env = palladiumos::process::DEFAULT_ENV;
+    // An init system, if /etc/palladium/init names one (OpenRC's
+    // openrc-init): it's PID 1, and runs the services and the logins. If it
+    // can't start, or ends, the kernel's own login (below) takes over.
+    let init = palladiumos::filesystem::read_file("/etc/palladium/init").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(path) = init {
+        match palladiumos::filesystem::read_bytes(&path) {
+            Ok(bytes) => {
+                let name = path.rsplit('/').next().unwrap_or("init").to_string();
+                boot_ok!("Starting the init system: {} (PID 1)", path);
+                palladiumos::virtio_console::allow_logins();
+                match palladiumos::process::run_init(&bytes, &[&name], env) {
+                    Ok(status) => boot_failed!("The init system ({}) ended (status {}); the kernel's login takes over", path, status),
+                    Err(e) => boot_failed!("Starting the init system {}: {}; the kernel's login takes over", path, e),
+                }
+            }
+            Err(e) => boot_failed!("The init system {} (/etc/palladium/init): {}; the kernel's login takes over", path, e),
+        }
+    }
+    palladiumos::virtio_console::allow_logins();
     let mut first = true;
     loop {
         let (bytes, argv) = match palladiumos::filesystem::read_bytes("/bin/login") {

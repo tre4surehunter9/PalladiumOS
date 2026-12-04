@@ -26,6 +26,9 @@ use spin::Mutex;
 /// The kept log (the first 16 KiB of it).
 const LOG_SIZE: usize = 16 * 1024;
 static LOG: Mutex<([u8; LOG_SIZE], usize)> = Mutex::new(([0; LOG_SIZE], 0));
+/// Bytes ever logged (positions for syslog(2)'s reads: the kept log's
+/// oldest lines go when it's full).
+static WRITTEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static VERBOSE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Print boot messages (the real kernel; test kernels don't).
@@ -77,6 +80,7 @@ fn emit(line: &Line) {
         let n = bytes.len().min(LOG_SIZE - *used);
         buf[*used..*used + n].copy_from_slice(&bytes[..n]);
         *used += n;
+        WRITTEN.fetch_add(n, core::sync::atomic::Ordering::SeqCst);
     }
     if VERBOSE.load(core::sync::atomic::Ordering::Relaxed) {
         x86_64::instructions::interrupts::without_interrupts(|| {
@@ -150,6 +154,16 @@ macro_rules! boot_failed {
 }
 
 /// The log so far (for /proc/kmsg and dmesg).
+/// The kept log's bytes after position `from` (counting every byte ever
+/// logged: syslog(2), klogd), and the position of its end.
+pub fn log_since(from: usize) -> (alloc::vec::Vec<u8>, usize) {
+    let log = LOG.lock();
+    let end = WRITTEN.load(core::sync::atomic::Ordering::SeqCst);
+    let start = end - log.1; // (where the kept part begins)
+    let i = from.clamp(start, end) - start;
+    (log.0[i..log.1].to_vec(), end)
+}
+
 pub fn log() -> alloc::string::String {
     let log = LOG.lock();
     alloc::string::String::from_utf8_lossy(&log.0[..log.1]).into_owned()

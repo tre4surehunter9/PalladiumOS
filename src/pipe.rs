@@ -28,6 +28,12 @@ pub struct Pipe {
     buf: Mutex<VecDeque<u8>>,
     readers: AtomicUsize,
     writers: AtomicUsize,
+    /// Write ends ever opened (a FIFO's reader sees a hang-up only once one
+    /// has come since it opened: see PipeReader::read_status).
+    writer_opens: AtomicUsize,
+    /// How many read ends ever opened (a FIFO's writer waits for this to
+    /// change, not for a reader still open: it may have come and gone).
+    reader_opens: AtomicUsize,
 }
 
 impl Pipe {
@@ -49,11 +55,100 @@ pub fn new_pipe() -> (PipeReader, PipeWriter) {
         buf: Mutex::new(VecDeque::new()),
         readers: AtomicUsize::new(1),
         writers: AtomicUsize::new(1),
+        writer_opens: AtomicUsize::new(1),
+        reader_opens: AtomicUsize::new(1),
     });
-    (PipeReader(pipe.clone()), PipeWriter(pipe))
+    (PipeReader(pipe.clone(), None, 0), PipeWriter(pipe))
 }
 
-pub struct PipeReader(Arc<Pipe>);
+/// Named pipes (FIFOs): each FIFO file's pipe while it's open, by (mount,
+/// inode). Data in it goes when the last end closes, as on Linux.
+static FIFOS: Mutex<alloc::vec::Vec<((usize, u64), alloc::sync::Weak<Pipe>)>> = Mutex::new(alloc::vec::Vec::new());
+
+fn fifo_pipe(key: (usize, u64)) -> Arc<Pipe> {
+    let mut fifos = FIFOS.lock();
+    fifos.retain(|(_, w)| w.strong_count() > 0);
+    if let Some(p) = fifos.iter().find(|(k, _)| *k == key).and_then(|(_, w)| w.upgrade()) {
+        return p;
+    }
+    let p = Arc::new(Pipe {
+        buf: Mutex::new(VecDeque::new()),
+        readers: AtomicUsize::new(0),
+        writers: AtomicUsize::new(0),
+        writer_opens: AtomicUsize::new(0),
+        reader_opens: AtomicUsize::new(0),
+    });
+    fifos.push((key, Arc::downgrade(&p)));
+    p
+}
+
+/// Open a FIFO (its file `key`) for reading, writing or both. As on Linux:
+/// for reading, wait for a writer (not with `nonblocking`); for writing,
+/// wait for a reader (`nonblocking`: ENXIO if there's none); both: at once.
+pub fn open_fifo(key: (usize, u64), read: bool, write: bool, nonblocking: bool) -> Result<(Option<PipeReader>, Option<PipeWriter>), i64> {
+    let pipe = fifo_pipe(key);
+    let reader = |p: &Arc<Pipe>| {
+        p.readers.fetch_add(1, Ordering::SeqCst);
+        p.reader_opens.fetch_add(1, Ordering::SeqCst);
+        PipeReader(p.clone(), None, p.writer_opens.load(Ordering::SeqCst))
+    };
+    let writer = |p: &Arc<Pipe>| {
+        p.writers.fetch_add(1, Ordering::SeqCst);
+        p.writer_opens.fetch_add(1, Ordering::SeqCst);
+        PipeWriter(p.clone())
+    };
+    // (Each end that opens wakes the other side's waiting opens.) An open
+    // waits for the other side's opens to change, as Linux does: a writer
+    // may open, write and close before the waiting reader runs again (and
+    // its count is back to 0 then).
+    let wait_for = |opens: &AtomicUsize, before: usize| -> Result<(), i64> {
+        while opens.load(Ordering::SeqCst) == before {
+            if process::signal_pending() {
+                return Err(EINTR);
+            }
+            process::block_on(pipe.key());
+        }
+        Ok(())
+    };
+    match (read, write) {
+        (true, true) => {
+            let w = writer(&pipe);
+            let mut r = reader(&pipe);
+            r.1 = Some(w);
+            process::wake(pipe.key());
+            Ok((Some(r), None))
+        }
+        (true, false) => {
+            let before = if pipe.writers.load(Ordering::SeqCst) > 0 { usize::MAX } else { pipe.writer_opens.load(Ordering::SeqCst) };
+            let r = reader(&pipe);
+            process::wake(pipe.key());
+            if !nonblocking {
+                if before != usize::MAX {
+                    wait_for(&pipe.writer_opens, before)?;
+                }
+            }
+            Ok((Some(r), None))
+        }
+        (false, true) => {
+            if nonblocking && pipe.readers.load(Ordering::SeqCst) == 0 {
+                return Err(crate::syscall::ENXIO);
+            }
+            let before = if pipe.readers.load(Ordering::SeqCst) > 0 { usize::MAX } else { pipe.reader_opens.load(Ordering::SeqCst) };
+            let w = writer(&pipe);
+            process::wake(pipe.key());
+            if !nonblocking && before != usize::MAX {
+                wait_for(&pipe.reader_opens, before)?;
+            }
+            Ok((None, Some(w)))
+        }
+        (false, false) => Err(crate::syscall::EINVAL),
+    }
+}
+
+/// A read end (and, for a FIFO opened for reading and writing, the write
+/// end it keeps: its reads then never see end-of-file, as on Linux), and
+/// how many write ends had opened when it did.
+pub struct PipeReader(Arc<Pipe>, Option<PipeWriter>, usize);
 pub struct PipeWriter(Arc<Pipe>);
 
 impl Drop for PipeReader {
@@ -73,6 +168,20 @@ impl Drop for PipeWriter {
 impl PipeReader {
     pub fn pipe(&self) -> Arc<Pipe> {
         self.0.clone()
+    }
+
+    /// For poll: (has data, hung up). As on Linux, a FIFO opened before any
+    /// writer isn't hung up until a writer has come (and gone): openrc-init
+    /// polls its control FIFO, and would otherwise never wait.
+    pub fn read_status(&self) -> (bool, bool) {
+        let (has, gone) = read_status(&self.0);
+        (has, gone && self.0.writer_opens.load(Ordering::SeqCst) != self.2)
+    }
+
+    /// read_status without the kernel lock (lock-free poll); None if busy.
+    pub fn fast_read_status(&self) -> Option<(bool, bool)> {
+        let (has, gone) = fast_read_status(&self.0)?;
+        Some((has, gone && self.0.writer_opens.load(Ordering::SeqCst) != self.2))
     }
 }
 

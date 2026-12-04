@@ -103,6 +103,11 @@ pub const SYS_MUNLOCK: u64 = 150;
 pub const SYS_MLOCKALL: u64 = 151;
 pub const SYS_MUNLOCKALL: u64 = 152;
 pub const SYS_TIME: u64 = 201;
+pub const SYS_SETTIMEOFDAY: u64 = 164;
+pub const SYS_SYSLOG: u64 = 103;
+pub const SYS_CLOCK_SETTIME: u64 = 227;
+pub const SYS_ADJTIMEX: u64 = 159;
+pub const SYS_CLOCK_ADJTIME: u64 = 305;
 pub const SYS_SCHED_SETAFFINITY: u64 = 203;
 pub const SYS_FALLOCATE: u64 = 285;
 pub const SYS_GETCPU: u64 = 309;
@@ -229,6 +234,8 @@ pub const SYS_ACCESS: u64 = 21;
 pub const SYS_STATFS: u64 = 137;
 pub const SYS_FSTATFS: u64 = 138;
 pub const SYS_MKDIRAT: u64 = 258;
+pub const SYS_MKNOD: u64 = 133;
+pub const SYS_MKNODAT: u64 = 259;
 pub const SYS_NEWFSTATAT: u64 = 262;
 pub const SYS_UNLINKAT: u64 = 263;
 pub const SYS_RENAMEAT: u64 = 264;
@@ -269,6 +276,7 @@ pub const EBUSY: i64 = 16;
 pub const EEXIST: i64 = 17;
 pub const ENOTDIR: i64 = 20;
 pub const EISDIR: i64 = 21;
+pub const EROFS: i64 = 30;
 pub const EINVAL: i64 = 22;
 pub const EMFILE: i64 = 24;
 pub const ENOTTY: i64 = 25;
@@ -581,6 +589,8 @@ extern "C" fn syscall_dispatch(frame: &mut SyscallFrame) {
         SYS_CHDIR => vfs::sys_chdir(a1),
         SYS_MKDIR => vfs::sys_mkdirat(FDCWD, a1, a2),
         SYS_MKDIRAT => vfs::sys_mkdirat(a1, a2, a3),
+        SYS_MKNOD => vfs::sys_mknodat(FDCWD, a1, a2),
+        SYS_MKNODAT => vfs::sys_mknodat(a1, a2, a3),
         SYS_UNLINKAT => vfs::sys_unlinkat(a1, a2, a3),
         SYS_RENAME => vfs::sys_renameat(FDCWD, a1, FDCWD, a2, 0),
         SYS_RENAMEAT => vfs::sys_renameat(a1, a2, a3, a4, 0),
@@ -721,6 +731,11 @@ extern "C" fn syscall_dispatch(frame: &mut SyscallFrame) {
             }
         }
         SYS_GETTIMEOFDAY => sys_gettimeofday(a1, a2),
+        SYS_SETTIMEOFDAY => sys_settimeofday(a1),
+        SYS_SYSLOG => sys_syslog(a1, a2, a3),
+        SYS_CLOCK_SETTIME => if a1 == 0 { sys_settimeofday_ns(a2, 1) } else { -EINVAL },
+        SYS_ADJTIMEX => sys_adjtimex(a1),
+        SYS_CLOCK_ADJTIME => if a1 == 0 { sys_adjtimex(a2) } else { -EINVAL },
         // Every process has nice 0 (the kernel's value is 20 - nice).
         SYS_GETPRIORITY => if a1 <= 2 { 20 } else { -EINVAL },
         SYS_SETPRIORITY => if a1 <= 2 { 0 } else { -EINVAL },
@@ -1389,6 +1404,159 @@ fn sys_uname(buf: u64) -> i64 {
 
 /// Borrow a user buffer for reading (pub: used by process.rs and vfs.rs), after checking that every page in it
 /// is mapped and user-accessible. Returns None for bad pointers.
+// ---- the kernel's log: syslog(2) (klogctl: klogd, dmesg) ----
+
+/// Where syslog(2)'s reads (action 2, klogd's) are up to in the log.
+static KLOG_READ: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// syslog(type, buf, len): 2 reads what's new since the last read (waiting
+/// for some: polled every 200 ms, the log has no wakeups), 3 reads it all,
+/// 4 too and marks it read, 5 marks it read, 9 says how much is unread, 10
+/// how big it is; 0, 1 and 6-8 (open, close, the console's level) do
+/// nothing. Root only, but reading it all (dmesg), as Linux without
+/// dmesg_restrict.
+fn sys_syslog(action: u64, buf: u64, len: u64) -> i64 {
+    use core::sync::atomic::Ordering::SeqCst;
+    if !matches!(action, 3 | 10) && crate::process::current_cred().euid != 0 {
+        return -EPERM;
+    }
+    let copy = |bytes: &[u8]| -> i64 {
+        let n = bytes.len().min(len as usize);
+        match unsafe { user_slice_mut(buf, n as u64) } {
+            Some(out) => {
+                out.copy_from_slice(&bytes[bytes.len() - n..]);
+                n as i64
+            }
+            None => -EFAULT,
+        }
+    };
+    match action {
+        0 | 1 | 6 | 7 | 8 => 0,
+        2 => loop {
+            let (new, end) = crate::boot::log_since(KLOG_READ.load(SeqCst));
+            if !new.is_empty() {
+                let n = new.len().min(len as usize);
+                let Some(out) = (unsafe { user_slice_mut(buf, n as u64) }) else { return -EFAULT };
+                out.copy_from_slice(&new[..n]);
+                KLOG_READ.store(end - new.len() + n, SeqCst);
+                return n as i64;
+            }
+            if crate::process::signal_pending() {
+                return -EINTR;
+            }
+            crate::process::sleep_for_ns(200_000_000);
+        },
+        3 | 4 => {
+            let (all, end) = crate::boot::log_since(0);
+            if action == 4 {
+                KLOG_READ.store(end, SeqCst);
+            }
+            copy(&all)
+        }
+        5 => {
+            KLOG_READ.store(crate::boot::log_since(usize::MAX).1, SeqCst);
+            0
+        }
+        9 => {
+            let (new, _) = crate::boot::log_since(KLOG_READ.load(SeqCst));
+            new.len() as i64
+        }
+        10 => 16 * 1024,
+        _ => -EINVAL,
+    }
+}
+
+// ---- setting the date: settimeofday, clock_settime, adjtimex ----
+
+/// settimeofday(tv, tz): root only; a null tv (only the time zone, which
+/// Linux ignores too) does nothing.
+fn sys_settimeofday(tv: u64) -> i64 {
+    if tv == 0 {
+        return if crate::process::current_cred().euid == 0 { 0 } else { -EPERM };
+    }
+    sys_settimeofday_ns(tv, 1000)
+}
+
+/// Set the date from a timeval (`unit` 1000: microseconds) or timespec (1:
+/// nanoseconds) at `ptr`.
+fn sys_settimeofday_ns(ptr: u64, unit: i64) -> i64 {
+    if crate::process::current_cred().euid != 0 {
+        return -EPERM;
+    }
+    let Some(b) = (unsafe { user_slice(ptr, 16) }) else { return -EFAULT };
+    let sec = i64::from_le_bytes(b[0..8].try_into().unwrap());
+    let sub = i64::from_le_bytes(b[8..16].try_into().unwrap());
+    if sec < 0 || sub < 0 || sub * unit >= 1_000_000_000 {
+        return -EINVAL;
+    }
+    crate::rtc::set_ns(sec as u64 * 1_000_000_000 + (sub * unit) as u64);
+    0
+}
+
+/// adjtimex's settings, kept for the next call to read back (the clock
+/// itself isn't disciplined: offsets are stepped at once).
+static TIMEX: spin::Mutex<[i64; 4]> = spin::Mutex::new([0, 0x40, 2, 16_000_000]); // freq, status (STA_UNSYNC), constant, maxerror
+
+/// adjtimex(buf) (and clock_adjtime on CLOCK_REALTIME): what ntpd uses.
+/// ADJ_SETOFFSET and the PLL's and adjtime's offsets move the date at once;
+/// the frequency, status, time constant and error estimates are kept and
+/// read back. Returns the clock state: TIME_OK, or TIME_ERROR while
+/// STA_UNSYNC is set.
+fn sys_adjtimex(buf: u64) -> i64 {
+    const ADJ_OFFSET: u32 = 0x0001;
+    const ADJ_FREQUENCY: u32 = 0x0002;
+    const ADJ_MAXERROR: u32 = 0x0004;
+    const ADJ_STATUS: u32 = 0x0010;
+    const ADJ_TIMECONST: u32 = 0x0020;
+    const ADJ_SETOFFSET: u32 = 0x0100;
+    const ADJ_NANO: u32 = 0x2000;
+    const ADJ_OFFSET_SS_READ: u32 = 0xa001;
+    let Some(t) = (unsafe { user_slice_mut(buf, 208) }) else { return -EFAULT };
+    let rd = |t: &[u8], o: usize| i64::from_le_bytes(t[o..o + 8].try_into().unwrap());
+    let modes = u32::from_le_bytes(t[0..4].try_into().unwrap());
+    let changes = modes != 0 && modes != ADJ_OFFSET_SS_READ;
+    if changes && crate::process::current_cred().euid != 0 {
+        return -EPERM;
+    }
+    let mut state = TIMEX.lock();
+    // STA_NANO (offsets and the time in nanoseconds): set by ADJ_NANO,
+    // cleared by ADJ_MICRO, kept until then.
+    if modes & ADJ_NANO != 0 && changes { state[1] |= 0x2000; }
+    if modes & 0x1000 != 0 && changes { state[1] &= !0x2000; }
+    let nano = state[1] & 0x2000 != 0;
+    if changes {
+        if modes & ADJ_SETOFFSET != 0 {
+            let sub = rd(t, 80);
+            let ns = rd(t, 72).saturating_mul(1_000_000_000).saturating_add(if nano { sub } else { sub * 1000 });
+            crate::rtc::adjust_ns(ns);
+        }
+        if modes & ADJ_OFFSET != 0 {
+            let off = rd(t, 8);
+            // (adjtime's single-shot offset, 0x8000, is always in microseconds.)
+            crate::rtc::adjust_ns(if nano && modes & 0x8000 == 0 { off } else { off.saturating_mul(1000) });
+        }
+        if modes & ADJ_FREQUENCY != 0 { state[0] = rd(t, 16); }
+        if modes & ADJ_STATUS != 0 { state[1] = (u32::from_le_bytes(t[40..44].try_into().unwrap()) as i64 & 0xff) | (state[1] & 0x2000); }
+        if modes & ADJ_TIMECONST != 0 { state[2] = rd(t, 48); }
+        if modes & ADJ_MAXERROR != 0 { state[3] = rd(t, 24); }
+    }
+    // What's read back.
+    let now = crate::rtc::now_ns();
+    let wr = |t: &mut [u8], o: usize, v: i64| t[o..o + 8].copy_from_slice(&v.to_le_bytes());
+    wr(t, 8, 0); // offset: none left (applied at once)
+    wr(t, 16, state[0]);
+    wr(t, 24, state[3]);
+    wr(t, 32, 0); // esterror
+    t[40..44].copy_from_slice(&(state[1] as u32).to_le_bytes()); // status
+    wr(t, 48, state[2]);
+    wr(t, 56, 1); // precision (microseconds)
+    wr(t, 64, 500 << 16); // tolerance: 500 ppm
+    wr(t, 72, (now / 1_000_000_000) as i64);
+    wr(t, 80, if nano { (now % 1_000_000_000) as i64 } else { (now % 1_000_000_000 / 1000) as i64 });
+    wr(t, 88, 10_000); // tick (microseconds)
+    if state[1] & 0x40 != 0 { 5 } else { 0 }
+}
+
 pub unsafe fn user_slice(ptr: u64, len: u64) -> Option<&'static [u8]> {
     crate::usermode::populate_stack(ptr, len);
     if !crate::memory::is_user_range(ptr, len, false) {

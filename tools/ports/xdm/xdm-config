@@ -1,0 +1,24 @@
+! XDM's settings on PalladiumOS (tools/ports/xdm/): the screen's X server
+! only (no XDMCP: no logins from other machines). Its log: /var/log/xdm.log.
+DisplayManager.errorLogFile:	/var/log/xdm.log
+DisplayManager.pidFile:		/run/xdm.pid
+DisplayManager.servers:		/usr/lib/X11/xdm/Xservers
+DisplayManager.accessFile:	/usr/lib/X11/xdm/Xaccess
+DisplayManager.authDir:		/var/lib/xdm
+DisplayManager.requestPort:	0
+DisplayManager._0.authorize:	true
+! The cookie kind the X server (TinyX) knows.
+DisplayManager._0.authName:	MIT-MAGIC-COOKIE-1
+! A fresh X server for each login (and after each logout).
+DisplayManager._0.terminateServer:	true
+! (The login screen's look: /usr/share/X11/app-defaults/Xlogin, which the
+! X toolkit reads itself: no xrdb here.)
+DisplayManager*resources:	
+DisplayManager*setup:		/usr/lib/X11/xdm/Xsetup
+DisplayManager*startup:		/usr/lib/X11/xdm/Xstartup
+DisplayManager*reset:		/usr/lib/X11/xdm/Xreset
+DisplayManager*session:		/usr/lib/X11/xdm/Xsession
+DisplayManager*userPath:	/bin:/usr/bin:/usr/local/bin
+DisplayManager*systemPath:	/bin:/usr/bin:/usr/sbin
+! (Accounts without a password, and root: see the login screen's
+! settings, /usr/share/X11/app-defaults/Xlogin.)

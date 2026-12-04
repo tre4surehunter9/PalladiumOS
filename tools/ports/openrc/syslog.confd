@@ -1,0 +1,4 @@
+# Settings for the system log (/etc/init.d/syslog): syslogd's options.
+# -O FILE  where (default /var/log/messages)   -s KB  rotate at this size
+# -b N     keep N rotated files                -R HOST  send to HOST too
+SYSLOGD_OPTS="-s 512 -b 2"

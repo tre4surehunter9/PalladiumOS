@@ -64,8 +64,18 @@ pub fn init() -> bool {
     true
 }
 
+/// Logins wait until userland has started (an init system gets PID 1).
+static LOGINS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn allow_logins() {
+    LOGINS.store(true, core::sync::atomic::Ordering::SeqCst);
+}
+
 /// Start a login on a fresh terminal.
 fn start_login(c: &mut Console) {
+    if !LOGINS.load(core::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let now = crate::process::ticks();
     if c.started != 0 && now.saturating_sub(c.started) < 1_000_000_000 / crate::process::TICK_NS {
         return;

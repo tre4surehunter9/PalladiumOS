@@ -1,0 +1,24 @@
+#!/bin/dash
+# The X session XDM starts after you log in (as you): your ~/.xsession if
+# you have one (executable: e.g. "exec fvwm95"), or IceWM with a terminal.
+# F1 instead of Enter at the login screen: just an xterm (failsafe).
+# Logging out (IceWM's Logout, the session's last program ending) goes back
+# to the login screen. Messages: ~/.xsession-errors.
+exec >"$HOME/.xsession-errors" 2>&1
+export LANG="${LANG:-en_US.UTF-8}"
+cd "$HOME" 2>/dev/null
+if [ "$1" = failsafe ]; then
+    exec xterm -geometry 80x24+20+20
+fi
+if [ -x "$HOME/.xsession" ]; then
+    exec "$HOME/.xsession"
+fi
+if command -v icewm >/dev/null; then
+    icewmbg &
+    xterm &
+    exec icewm
+elif command -v fvwm95 >/dev/null; then
+    exec fvwm95
+fi
+rxvt &
+exec evilwm

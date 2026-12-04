@@ -1,0 +1,3 @@
+# Settings for scheduled jobs (/etc/init.d/crond): crond's options.
+# -l N  how much it logs (0: most, 8: default)
+CROND_OPTS="-l 8"

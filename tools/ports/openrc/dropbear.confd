@@ -1,0 +1,4 @@
+# Settings for the SSH server (/etc/init.d/dropbear): Dropbear's options.
+# -p PORT  the port (cargo run forwards localhost:2222 to 22)
+# -w       no logins as root   -s  no password logins (keys only)
+DROPBEAR_OPTS="-p 22"

@@ -412,7 +412,7 @@ pub fn login_env(user: &User) -> Vec<String> {
         format!("USER={}", user.name),
         format!("LOGNAME={}", user.name),
         format!("SHELL={}", user.shell),
-        String::from("PATH=/bin:/usr/bin"),
+        String::from("PATH=/bin:/usr/bin:/usr/sbin"),
         // The console speaks ANSI, and every system (including the other
         // end of an SSH connection) knows the name.
         String::from("TERM=ansi"),

@@ -391,6 +391,30 @@ fn disk_named_uncounted(index: u8) -> Option<(Box<dyn BlockDevice>, String)> {
     }
 }
 
+/// A whole disk by its Linux name, for mount(2): /dev/vda... (virtio),
+/// /dev/hda to hdd (IDE), /dev/sda... (AHCI). (Its partitions aren't.)
+pub fn device_by_name(name: &str) -> Option<Box<dyn BlockDevice>> {
+    let rest = name.strip_prefix("/dev/")?;
+    let (kind, letter) = (rest.get(..2)?, rest.as_bytes().get(2).copied()?);
+    if rest.len() != 3 || !letter.is_ascii_lowercase() {
+        return None;
+    }
+    let n = letter - b'a';
+    let disk: Box<dyn BlockDevice> = match kind {
+        "vd" => crate::virtio_blk::disk(n as usize)?,
+        "hd" => Box::new(match n {
+            0 => AtaDisk::primary_master(),
+            1 => AtaDisk::primary_slave(),
+            2 => AtaDisk::secondary_master(),
+            3 => AtaDisk::secondary_slave(),
+            _ => None,
+        }?),
+        "sd" => crate::ahci::boxed(n)?,
+        _ => return None,
+    };
+    Some(counted(disk, name))
+}
+
 fn take_named(name: &str) -> Option<(Box<dyn BlockDevice>, String)> {
     let mut named = NAMED.lock();
     let list = named.get_or_insert_with(|| {

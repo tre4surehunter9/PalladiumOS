@@ -1,0 +1,8 @@
+# /etc/fstab: disks to mount at boot (OpenRC's localmount: BusyBox's
+# `mount -a`). PalladiumOS mounts /, /usr, /proc, /dev and the rest itself
+# (see /proc/mounts): list only the disks you add. Each line:
+#   DEVICE       DIRECTORY    TYPE  OPTIONS  0 0
+# For example, an XFS disk (read-only) and a second ext2 disk:
+#   /dev/vdd     /mnt/data    xfs   ro       0 0
+#   /dev/vde     /home/extra  ext2  defaults 0 0
+# (The directory must exist: mkdir -p it first.)

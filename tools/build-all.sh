@@ -8,6 +8,10 @@
 #   tools/build-all.sh --rebuild   rebuild everything, musl included
 #   tools/build-all.sh --run       ...then `cargo run`
 #
+# The order matters: ports on ncurses (xterm), OpenSSL and zlib (links),
+# libcurl (curl) or pylibs come after them, and mandoc comes last (it takes
+# the manual pages of the ports already built).
+#
 # A port is up to date when its outputs exist and nothing it was built
 # from changed: its script, tools/ports/common.sh, and musl's libc.a
 # (recorded in target/ports/stamps after each successful build).
@@ -17,7 +21,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-ALL_PORTS="lua dash tcc micropython busybox dropbear fonts tinyx x11-clients fvwm95 x11-apps xterm links tcltk vim xfm fastfetch cxx icewm sdl games doom dosbox nes sudo mpg123 vorbis sox mesa weston"
+ALL_PORTS="lua dash tcc micropython busybox dropbear fonts tinyx x11-clients fvwm95 x11-apps xterm links tcltk vim xfm fastfetch cxx icewm sdl games doom dosbox nes sudo mpg123 vorbis sox mesa weston openrc bash less nano htop tmux zip micro curl git pylibs python xdm mandoc"
 STAMPS=target/ports/stamps
 
 # What each port produces (relative to target/).
@@ -43,6 +47,20 @@ outputs() {
         mpg123) echo "sysroot/bin/mpg123 sysroot/bin/out123" ;;
         sudo) echo "sysroot/bin/sudo sysroot/bin/visudo" ;;
         mesa) echo "ports/mesa/lib/libGL.a sysroot/bin/glxgears sysroot/bin/glxinfo" ;;
+        openrc) echo "sysroot/sbin/openrc-init sysroot/sbin/openrc-setup sysroot/libexec/rc/sh/init.sh sysroot/share/openrc/etc/init.d/palladium-login" ;;
+        bash) echo "sysroot/bin/bash" ;;
+        less) echo "sysroot/bin/less" ;;
+        nano) echo "sysroot/bin/nano sysroot/share/nano" ;;
+        htop) echo "sysroot/bin/htop" ;;
+        tmux) echo "sysroot/bin/tmux" ;;
+        zip) echo "sysroot/bin/zip sysroot/bin/unzip" ;;
+        micro) echo "sysroot/bin/micro" ;;
+        curl) echo "sysroot/bin/curl" ;;
+        git) echo "sysroot/bin/git sysroot/libexec/git-core" ;;
+        pylibs) echo "sysroot/bin/sqlite3 sysroot/bin/xz sysroot/bin/bzip2 ports/pylibs/lib/libsqlite3.a" ;;
+        python) echo "sysroot/bin/python3 sysroot/lib/python3.14" ;;
+        xdm) echo "sysroot/bin/xdm sysroot/bin/slock sysroot/lib/X11/xdm/xdm-config" ;;
+        mandoc) echo "sysroot/bin/mandoc sysroot/bin/man" ;;
         weston) echo "sysroot/bin/weston sysroot/bin/startweston sysroot/bin/weston-terminal sysroot/lib/libweston-14/drm-backend.so" ;;
         cxx) echo "musl/lib/libstdc++.a musl/lib/libdlfo.a musl/bin/palladium-c++" ;;
         games) echo "sysroot/bin/xboard sysroot/bin/fairymax sysroot/bin/xjewel sysroot/bin/xsnow sysroot/bin/xroach sysroot/bin/xmahjongg" ;;
@@ -78,7 +96,7 @@ for arg in "$@"; do
         --rebuild) REBUILD=1 ;;
         --run) RUN=1 ;;
         -h | --help)
-            sed -n '3,14p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'
             echo "Ports: $ALL_PORTS"
             exit 0
             ;;

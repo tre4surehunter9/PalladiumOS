@@ -34,7 +34,9 @@
 * **Processes**: preemptive multitasking, `fork` (copy-on-write) / `execve` / `wait4`, threads (pthreads, `futex`), signals with handlers and job control, POSIX timers, `epoll`, `eventfd`, `timerfd`, `signalfd` and `inotify`, shared memory (`MAP_SHARED`, `/dev/shm`, POSIX semaphores between processes, System V `shmget`/`shmat`, which X's MIT-SHM uses), and memory on demand (programs can reserve gigabytes and only use what they touch; programs bigger than the kernel's heap load piece by piece)
 * **Hardware**: boots with BIOS or UEFI, starts every CPU core (ACPI, local APICs), a framebuffer console (1280x720 in QEMU), DRM/KMS on the screen (`/dev/dri/card0`, for Wayland compositors), a virtio GPU (QEMU's virtio-vga: the screen in ordinary memory, much faster to draw in than VGA's) or the firmware's framebuffer, IDE, AHCI (SATA) and virtio disks, PS/2, USB (xHCI) and virtio keyboards, a PS/2 mouse, USB and virtio mice and tablets (the pointer follows yours in QEMU's window; `cargo run` uses the virtio keyboard and tablet), virtio-net and RTL8139 network cards, a virtio random number device (the host's randomness, mixed into `/dev/random`), a virtio console (a second terminal from the host), a folder shared by the host (virtio-9p, at `/host`), virtio and AC'97 sound cards (OSS: `/dev/dsp`, `/dev/mixer`; `cargo run` uses the virtio one, `PALLADIUM_SOUND=ac97` the AC'97; players for MP3 and Ogg, and SoX; see [Sound](#sound))
 * **Users and permissions**: login, passwords, POSIX file permissions, setuid programs, `su`, `sudo`
-* **Filesystems**: ext2 on a virtual disk (saved across reboots), a VFS with mounts, `/proc`, `/dev`, pipes, symbolic and hard links
+* **Filesystems**: ext2 on a virtual disk (saved across reboots), **XFS** disks (read-only: `mount -t xfs /dev/vdX DIR`), a VFS with mounts, `/proc`, `/dev`, pipes and named pipes (FIFOs), symbolic and hard links
+* **An init system**: OpenRC (Gentoo's and Alpine's), with `openrc-init` as PID 1, services and runlevels (the SSH server, the system log, cron, network time, fstab's disks): `openrc-setup`, then reboot. See [OpenRC](#openrc)
+* **A graphical login**: XDM's login screen (your password, then your X session as you) and screen locking (slock), as the `display` service
 * **Networking**: an RTL8139 driver, TCP/IP (smoltcp), IPv4 and IPv6 (DHCP, SLAAC), DNS, BSD sockets (TCP, UDP, raw, Unix-domain) and netlink, and an **SSH server** (Dropbear): log in from your own terminal with `ssh -p 2222 root@localhost`; a web server in PalladiumOS on port 80 (Apache, `busybox httpd`) is at `http://localhost:8080`
 * **Alpine Linux**: `alpine` sets up a real Alpine root filesystem on its own disk, where `apk add` installs Alpine's packages and they run on PalladiumOS: Python (including `multiprocessing`), Node.js, git, curl, vim, htop, and a web stack: Apache with PHP, SQLite and MariaDB
 * **The X Window System**, native: an X server (TinyX's `Xfbdev`) on the framebuffer, with the keyboard and a PS/2 or USB mouse, OpenGL (Mesa, in software: `glxgears`), window managers (IceWM by default, with a taskbar, a menu, workspaces and themes; fvwm95, the Windows 95 look; evilwm), terminals (xterm, rxvt), the classic X.Org programs (xclock, xcalc, xedit, xeyes...), a web browser (Links), a file manager (xfm), Vim, Tcl/Tk, and games (DOOM with Freedoom, a NES emulator with homebrew games, DOSBox with WORDLOS and Floppy Bird, XBoard chess, xmahjongg, xjewel). See [X](#the-x-window-system)
@@ -168,6 +170,9 @@ PalladiumOS uses the Linux x86_64 syscall ABI (`rax` = number, arguments in `rdi
 | 92/93/94/260 | chown, fchown, lchown, fchownat | yes |
 | 95 | umask | yes |
 | 96 | gettimeofday | yes |
+| 164 / 227 | settimeofday, clock_settime | the date (root only; `date -s`, ntpd): until the next boot (the CMOS clock stays as it was) |
+| 159 / 305 | adjtimex, clock_adjtime | ntpd's: offsets applied at once (not slewed), frequency and status kept and read back |
+| 103 | syslog | the kernel's log (klogctl: klogd, `busybox dmesg`) |
 | 97 / 302 | getrlimit, prlimit64 | reports the limits (setting is ignored) |
 | 99 | sysinfo | uptime, memory, number of processes |
 | 100 | times | the process's CPU time, ticks since boot |
@@ -195,7 +200,8 @@ PalladiumOS uses the Linux x86_64 syscall ABI (`rax` = number, arguments in `rdi
 | 158 | arch_prctl | FS/GS base (thread-local storage) |
 | 161 | chroot | yes (root only; paths, symlinks, `..` and the program interpreter stay inside) |
 | 162 | sync | yes |
-| 165 / 166 | mount, umount2 | `proc`, `devtmpfs` and `tmpfs` (root only; disks are mounted at boot) |
+| 165 / 166 | mount, umount2 | `proc`, `devtmpfs` and `tmpfs`, and disks by name (`/dev/vda`..., `/dev/sda`..., `/dev/hda`...) with `xfs` (read-only) or `ext2` (root only; the kernel mounts its own disks at boot) |
+| 133 / 259 | mknod, mknodat | named pipes (`S_IFIFO`: mkfifo), files and sockets' names; not device files (`EPERM`: `/dev` has every device). Sockets' names and named pipes can be made in `/dev` too (syslogd's `/dev/log`), in memory |
 | 169 | reboot | yes (restart, power off, halt; syncs first) |
 | 170 | sethostname | root; `/etc/hostname` is read at boot |
 | 186 | gettid | yes (`getpid` is the process, `gettid` the thread) |
@@ -329,6 +335,8 @@ Real-world programs are built from their original source by scripts in `tools/po
 * `tools/ports/icewm.sh`: IceWM 4.1.0 (C++), the default window manager, on the X core fonts with XPM, PNG and JPEG images (its splash picture; JPEG backgrounds: `icewmbg -i picture.jpg`), and libXcomposite 0.4.7 and libXdamage 1.1.7, which it needs; PalladiumOS's menu, toolbar and settings: `tools/ports/icewm/`.
 * `tools/ports/fvwm95.sh`: fvwm95 2.0.43f, the window manager with the Windows 95 look, with libXpm 3.5.20 (and xbitmaps' headers), all on the system disk: `/usr/bin/fvwm95` and `xpmroot`, and in `/usr/lib/X11` its modules (FvwmTaskBar...), PalladiumOS's configuration (`tools/ports/fvwm95/system.fvwm95rc`) and its icons.
 * `tools/ports/weston.sh`: Weston 14.0.1 and the libraries under it, as shared libraries in `/usr/lib` (Weston loads its backend and shell with `dlopen`): libwayland 1.23.1 (with libffi 3.4.6), wayland-protocols 1.38, pixman 0.44.2, libxkbcommon 1.7.0 with xkeyboard-config 2.43, libdrm 2.4.124, libinput 1.27.1 (mtdev 1.1.7, libevdev 1.13.3, libudev-zero 1.0.3: libudev from `/sys`, no udev daemon), seatd 0.9.1's libseat (its built-in seat), libdisplay-info 0.2.0, and for the shell and clients cairo 1.18.2 (FreeType 2.13.3, Fontconfig 2.15.0, expat 2.6.4, libpng 1.6.59, zlib 1.3.1) and the DejaVu fonts 2.37. Built with Meson for `/usr`, into `target/ports/wayland/root`, then onto the system disk; `wayland-scanner` is built for the build machine. Also foot 1.18.1 (on fcft 3.1.8 and tllist 1.1.0), and Xwayland 24.1.6 with the X libraries as shared libraries (libX11 on libxcb, libXext, libXfixes, libXrender, libXcursor, libXfont2, libxkbfile, libxcvt, libxshmfence; the versions TinyX uses), xkbcomp 1.4.7 and libmd 1.1.0 (SHA-1 for the server); cairo with XCB, for Weston's X window manager. The demo clients whose libraries aren't there are left out (`weston-editor` needs Pango: `tools/ports/weston/demo-clients-optional.py`); `tools/ports/weston/pixman-cursor.py` puts the pointer on the cursor plane with pixman; `seatd-launch` is installed setuid root (Weston without root). See [Wayland](#wayland-weston).
+* `tools/ports/openrc.sh`: OpenRC 0.62.10 on libcap 2.76, static, for `/usr` (its programs in `/usr/sbin`, its scripts in `/usr/libexec/rc`, in `dash`), its configuration as a template on the system disk (`/usr/share/openrc/etc`) with PalladiumOS's services and settings (`tools/ports/openrc/`) and `openrc-setup`. See [OpenRC](#openrc).
+* `tools/ports/xdm.sh`: XDM 1.1.17 (the graphical login: its login screen built in, static) and slock 1.7 (the screen locker, setuid root), with PalladiumOS's XDM settings and session scripts (`tools/ports/xdm/`, in `/usr/lib/X11/xdm`). See [The graphical login (XDM)](#the-graphical-login-xdm).
 
 The binaries are ordinary Linux static executables too, so they can be run on a Linux host to compare behaviour.
 
@@ -386,6 +394,8 @@ dropbear -R                # -R: make host keys in /etc/dropbear the first time
 # on your machine
 ssh -p 2222 root@localhost
 ```
+
+With OpenRC as the init (see [OpenRC](#openrc)), `rc-update add dropbear default` starts the server at every boot instead (its options: `/etc/conf.d/dropbear`).
 
 You get a PalladiumOS shell in your own terminal, with its scrolling, copy and paste and window size. Keys work too: put your public key in `~/.ssh/authorized_keys` (mode 600, in a directory of mode 700). `dbclient` and `scp` connect to other machines from inside PalladiumOS.
 
@@ -476,8 +486,38 @@ Before a release, `tools/soak.sh [MINUTES] [CORES]` runs the soak test: the user
 
 The tiny user programs used by the tests live in `tests/user_progs` (`./build.sh` rebuilds them).
 
+## OpenRC
+[OpenRC](https://github.com/OpenRC/openrc) 0.62, the init system of Gentoo and Alpine, after `tools/ports/openrc.sh` (in `tools/build-all.sh`). As root, `openrc-setup` copies its configuration into `/etc` (from the template on the system disk, `/usr/share/openrc/etc`; files already there stay as they are) and names `openrc-init` in `/etc/palladium/init`: at the next boot the kernel starts it as **PID 1**, and it runs the runlevels: `sysinit`, `boot` (`hostname`), `default` (`palladium-login`, the login on the console, kept running by `supervise-daemon`; `local`). `rc-status`, `rc-service NAME start|stop|status`, `rc-update add NAME default` work as on Gentoo and Alpine; services are scripts in `/etc/init.d` (OpenRC's own, in `dash`), settings in `/etc/conf.d` and `/etc/rc.conf` (PalladiumOS's: `/etc/rc.conf.d/palladium.conf`). `poweroff` and `reboot` go through OpenRC then (`openrc-shutdown`: its `shutdown` runlevel stops the services first). `openrc-setup off`: the kernel's own login at the next boot again (as without it: if the init can't start, or ends, the kernel's login takes over too). The virtio console's login is the kernel's either way.
+
+What the kernel does for an init: the program `/etc/palladium/init` names runs first, as PID 1, before any other; orphans (processes whose parent ended) go to it, not the kernel, and it's told of those already gone; signals it doesn't handle are dropped when another process sends them (`kill -9 1` does nothing, as on Linux; `kill -1` leaves it out). OpenRC also uses named pipes (`mkfifo`: `supervise-daemon`'s control, `openrc-init`'s), `/proc/PID/environ`, `/proc/filesystems`, `/run` (in memory) and the `uucp` group (`/run/lock`). `test_init` checks the PID 1 rules, run as the init by the usermode test kernel.
+
+### Services
+What each runlevel starts, and what you can add (`rc-update add NAME default`; `rc-update del NAME default` again; `rc-service NAME start` now). Their settings: `/etc/conf.d/NAME`.
+
+| Service | What | Runlevel |
+|---|---|---|
+| `localmount` | the disks in `/etc/fstab` (BusyBox's `mount -a`; the kernel mounts `/`, `/usr`, `/proc` and the rest itself: list only disks you add, e.g. `/dev/vdd /mnt/data xfs ro 0 0`) | boot |
+| `bootmisc` | OpenRC's own: `/tmp` wiped, `/var/run` cleaned, login records | boot |
+| `syslog`, `klogd` | the system log (BusyBox's `syslogd` and `klogd`): programs' messages (`logger`, Dropbear, crond, ntpd) and the kernel's in `/var/log/messages` | boot |
+| `palladium-login` | the login on the screen's console, started again when it ends | default |
+| `dropbear` | the SSH server, its host keys made the first time (see [SSH](#ssh)) | add it |
+| `crond` | scheduled jobs (BusyBox's `crond`): `crontab -e` | add it |
+| `ntpd` | the clock set and kept right from the network (BusyBox's `ntpd`, `pool.ntp.org`) | add it |
+| `display` | the graphical login (XDM), or a desktop for one account without one: see below | add it |
+
+`/var/run` and `/var/lock` are links to `/run` (in memory) once `openrc-setup` has run, as on Linux. Running `openrc-setup` again after an update brings the services' scripts up to date (your `/etc/conf.d` settings stay).
+
+### The graphical login (XDM)
+`rc-update add display default` (then reboot, or `rc-service display start`): [XDM](https://gitlab.freedesktop.org/xorg/app/xdm) 1.1.17, the X display manager, puts a login screen on the X server: your account and password, then **your X session as you** (your `~/.xsession` if it's executable, e.g. `exec fvwm95`; IceWM with an xterm otherwise; F1 instead of Enter: just an xterm). Logging out (IceWM's Logout) brings the login screen back, on a fresh X server; Ctrl+R restarts it. Each session's X server takes only that session's programs (an `-auth` cookie in `~/.Xauthority`). Its log: `/var/log/xdm.log`; the session's messages: `~/.xsession-errors`. Accounts without a password log in with an empty one, as at the console (until `passwd` sets one).
+
+**Locking the screen**: `slock` (suckless.org's, 1.7), or IceWM's Lock Workstation (Ctrl+Alt+Del, or the Logout menu): the screen goes black, typing turns it blue, a wrong password red, yours back to the desktop. It needs your account to have a password (`passwd`): without one it says so instead of locking (nothing could unlock it).
+
+In `/etc/conf.d/display`, `DISPLAY_MANAGER="x11"` starts X with IceWM for `DISPLAY_USER` without a login (`startx`), `"weston"` Weston (`startweston`). While the graphical side runs it has the keyboard; the console's text login waits underneath (the virtio console and SSH work as ever). PalladiumOS has one screen (no Ctrl+Alt+F2 consoles yet).
+
 ## Disk and Filesystems
 `cargo run` attaches a 32 MiB virtual disk, `target/disk.img`, formatted as **ext2** (the classic Linux filesystem). It's mounted at `/`, so **files you create are saved across reboots**. `build.rs` creates it with `mke2fs` (from e2fsprogs) the first time; delete it to start fresh.
+
+**XFS** disks (made by Linux's `mkfs.xfs`: v5 with CRCs, big timestamps and 64-bit extent counts, its defaults today; v4 too) are read with `src/xfs.rs`, mounted by name: `mount -t xfs /dev/vdd /mnt` (BusyBox's `mount`: `busybox mount` from `/bin`, where PalladiumOS's own lists the mounts; or `umount`). Read-only: directories in each of XFS's formats (in the inode, one block, leaf, node), files in extents or an extent B+tree (holes and unwritten extents read as zeros), symlinks in the inode or in their own blocks; writing would need XFS's journal, which isn't there (`EROFS`). Another ext2 disk mounts the same way (`mount -t ext2 /dev/vdd /mnt`, `-o ro` read-only). With QEMU: add `-drive format=raw,file=disk.xfs,if=virtio` (it's the next `/dev/vdX`). The usermode tests mount an XFS disk made by `mkfs.xfs` (`tests/fixtures/xfs.img.gz`; `tools/make-xfs-fixture.sh` makes it) and read each format.
 
 | Path | Filesystem | |
 |------|------------|---|
@@ -667,6 +707,8 @@ The release images include software by other people, under their own licences. P
 | [Xwayland](https://gitlab.freedesktop.org/xorg/xserver) | 24.1.6 | MIT/X11-style (the X server's; see its `COPYING`) | `/usr/bin/Xwayland` | [xwayland-24.1.6.tar.xz](https://www.x.org/releases/individual/xserver/xwayland-24.1.6.tar.xz) |
 | [X.Org](https://www.x.org) libXfont2, libxkbfile, xkbcomp, libxcvt (and the X libraries above, shared for Xwayland and Weston) | 2.0.7, 1.1.3, 1.4.7, 0.1.3 | MIT/X11-style | `/usr/lib/libX*.so`, `libxcb*.so`, `/usr/bin/xkbcomp` | [x.org/releases/individual](https://www.x.org/releases/individual/) |
 | [libmd](https://www.hadrons.org/software/libmd/) | 1.1.0 | BSD-3-Clause, BSD-2-Clause, ISC, public domain (see its `COPYING`) | `/usr/lib/libmd.so` | [libmd-1.1.0.tar.xz](https://libbsd.freedesktop.org/releases/libmd-1.1.0.tar.xz) |
+| [OpenRC](https://github.com/OpenRC/openrc), [libcap](https://sites.google.com/site/fullycapable/) | 0.62.10, 2.76 | OpenRC: BSD-2-Clause; libcap: BSD-3-Clause or GPL-2.0 (your choice) | `/usr/sbin/openrc*`, `rc-*`, `start-stop-daemon`, `supervise-daemon`, `/usr/bin/rc-status`, `/usr/libexec/rc`, `/usr/share/openrc` | [0.62.10.tar.gz](https://github.com/OpenRC/openrc/archive/refs/tags/0.62.10.tar.gz), [libcap-2.76.tar.xz](https://mirrors.edge.kernel.org/pub/linux/libs/security/linux-privs/libcap2/libcap-2.76.tar.xz); PalladiumOS's change (no PAM lookup) is in `tools/ports/openrc.sh` |
+| [XDM](https://gitlab.freedesktop.org/xorg/app/xdm), [slock](https://tools.suckless.org/slock/) | 1.1.17, 1.7 | XDM: MIT/X11 (see its `COPYING`); slock: MIT | `/usr/bin/xdm`, `/usr/lib/X11/xdm`, `/usr/bin/slock` | [xdm-1.1.17.tar.xz](https://www.x.org/releases/individual/app/xdm-1.1.17.tar.xz), [slock-1.7.tar.gz](https://dl.suckless.org/tools/slock-1.7.tar.gz); PalladiumOS's changes (the greeter built in, an empty password allowed with shadow passwords; slock: no OOM-killer step, no locking without a password) are in `tools/ports/xdm.sh` |
 | Mozilla's CA certificates (from the build machine's ca-certificates) | build date | MPL-2.0 | `/usr/share/ssl/cert.pem` | [curl.se/docs/caextract.html](https://curl.se/docs/caextract.html) |
 | GCC runtime (`libgcc`, `crtbeginS.o`) | 16.2.1 | GPL-3.0 with the GCC Runtime Library Exception | linked into the C programs | [gcc.gnu.org](https://gcc.gnu.org) |
 | Rust crates ([smoltcp](https://github.com/smoltcp-rs/smoltcp), [x86_64](https://github.com/rust-osdev/x86_64), [bootloader](https://github.com/rust-osdev/bootloader), [spin](https://github.com/mvdnes/spin-rs), [pc-keyboard](https://github.com/rust-embedded-community/pc-keyboard)...) | see `Cargo.lock` | permissive: MIT and/or Apache-2.0 for most, 0BSD (smoltcp, managed), Unlicense-or-MIT (byteorder); `cargo metadata` lists each | the kernel | [crates.io](https://crates.io) |

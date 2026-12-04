@@ -1,0 +1,21 @@
+#!/usr/sbin/openrc-run
+# Copyright (c) 2026 tre4surehunter9
+# The SSH server (Dropbear), kept running by supervise-daemon. Its host keys
+# are made in /etc/dropbear the first time (-R). Settings: /etc/conf.d/dropbear.
+#   rc-update add dropbear default    (at every boot)
+
+description="SSH server (Dropbear)"
+command="/bin/dropbear"
+command_args="-F -R ${DROPBEAR_OPTS:--p 22}"
+supervisor=supervise-daemon
+respawn_delay=2
+respawn_period=60
+
+depend() {
+	use logger
+	after bootmisc
+}
+
+start_pre() {
+	checkpath -d -m 0700 /etc/dropbear
+}

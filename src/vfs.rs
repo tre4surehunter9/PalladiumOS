@@ -88,6 +88,7 @@ const S_IFLNK: u32 = 0o120000;
 // d_type values for getdents64
 const DT_CHR: u8 = 2;
 const DT_SOCK: u8 = 12;
+const DT_FIFO: u8 = 1;
 const DT_DIR: u8 = 4;
 const DT_REG: u8 = 8;
 const DT_LNK: u8 = 10;
@@ -484,6 +485,18 @@ fn open_path(abs: &str, flags: u64, mode: u64) -> i64 {
         }
         FileType::Symlink => return -ELOOP, // a loop of symlinks
         FileType::Socket => return -ENXIO, // sockets are connected to, not opened
+        // A named pipe: its pipe (opening for reading waits for a writer,
+        // and the other way round; see pipe::open_fifo).
+        FileType::Fifo => {
+            let read = flags & O_ACCMODE != O_WRONLY;
+            let write = flags & O_ACCMODE != O_RDONLY;
+            match pipe::open_fifo((loc.mount, loc.ino), read, write, flags & O_NONBLOCK != 0) {
+                Ok((Some(r), _)) => Kind::PipeRead(r),
+                Ok((None, Some(w))) => Kind::PipeWrite(w),
+                Ok((None, None)) => return -EINVAL,
+                Err(e) => return -e,
+            }
+        }
         FileType::File => {
             if flags & O_DIRECTORY != 0 {
                 return -ENOTDIR;
@@ -1502,6 +1515,7 @@ fn stat_loc(loc: Loc, out: &mut [u8]) -> i64 {
         FileType::Symlink => S_IFLNK,
         FileType::CharDevice(_) => S_IFCHR,
         FileType::Socket => S_IFSOCK,
+        FileType::Fifo => S_IFIFO,
     };
     fill_stat_owned(
         out,
@@ -1640,6 +1654,7 @@ pub fn sys_getdents64(fd: u64, out: &mut [u8]) -> i64 {
                     FileType::Symlink => DT_LNK,
                     FileType::CharDevice(_) => DT_CHR,
                     FileType::Socket => DT_SOCK,
+                    FileType::Fifo => DT_FIFO,
                 };
                 (name, ino, t)
             })),
@@ -1744,9 +1759,11 @@ pub fn sys_chroot(path: u64) -> i64 {
 }
 
 /// mount(source, target, fstype, flags, data): mount a new proc, devtmpfs
-/// (PalladiumOS's /dev) or tmpfs filesystem at `target` (root only). Disks
-/// are mounted by the kernel at boot.
-pub fn sys_mount(_source: u64, target: u64, fstype: u64, flags: u64, _data: u64) -> i64 {
+/// (PalladiumOS's /dev) or tmpfs filesystem at `target` (root only), or a
+/// disk (`source`: /dev/vdb...) with XFS (read-only) or ext2 on it. The
+/// kernel mounts its own disks at boot.
+pub fn sys_mount(source: u64, target: u64, fstype: u64, flags: u64, _data: u64) -> i64 {
+    const MS_RDONLY: u64 = 1;
     const MS_REMOUNT: u64 = 32;
     const MS_BIND: u64 = 4096;
     if crate::process::current_cred().euid != 0 {
@@ -1771,6 +1788,38 @@ pub fn sys_mount(_source: u64, target: u64, fstype: u64, flags: u64, _data: u64)
         "proc" => alloc::boxed::Box::new(crate::procfs::ProcFs),
         "devtmpfs" | "devfs" => alloc::boxed::Box::new(crate::devfs::DevFs),
         "tmpfs" => alloc::boxed::Box::new(crate::fdfs::Fdfs::new()),
+        "xfs" | "ext2" => {
+            let dev = match user_path(source) {
+                Ok(d) => d,
+                Err(e) => return -e,
+            };
+            if mounts::device_in_use(&dev) {
+                return -EBUSY;
+            }
+            let Some(disk) = crate::block::device_by_name(&dev) else { return -ENXIO };
+            let fs: alloc::boxed::Box<dyn mounts::FileSystem> = if kind == "xfs" {
+                match crate::xfs::Xfs::mount(disk) {
+                    Ok(x) => alloc::boxed::Box::new(x),
+                    Err(_) => return -EINVAL,
+                }
+            } else {
+                match crate::ext2::Ext2::mount(disk) {
+                    Ok(mut e) => {
+                        if flags & MS_RDONLY != 0 {
+                            e.make_read_only();
+                        }
+                        alloc::boxed::Box::new(e)
+                    }
+                    Err(_) => return -EINVAL,
+                }
+            };
+            if mounts::list().iter().any(|(p, _)| *p == real) {
+                return -EBUSY;
+            }
+            mounts::mount(&real, fs);
+            mounts::set_device(&real, &dev);
+            return 0;
+        }
         _ => return -ENODEV,
     };
     if mounts::list().iter().any(|(p, _)| *p == real) {
@@ -1817,6 +1866,35 @@ pub fn sys_mkdirat(dirfd: u64, path: u64, mode: u64) -> i64 {
     match mounts::create(&abs, FileType::Dir, perm) {
         Ok(_) => {
             crate::inotify::changed(&abs, crate::inotify::IN_CREATE, true, 0);
+            0
+        }
+        Err(e) => -e,
+    }
+}
+
+/// mknodat(dirfd, path, mode, dev) and mknod: a named pipe (S_IFIFO:
+/// mkfifo), an empty file (S_IFREG, or no type) or a socket's name
+/// (S_IFSOCK). Not device files: /dev has every device PalladiumOS has.
+pub fn sys_mknodat(dirfd: u64, path: u64, mode: u64) -> i64 {
+    const S_IFMT: u32 = 0o170000;
+    const S_IFCHR: u32 = 0o020000;
+    const S_IFBLK: u32 = 0o060000;
+    let mode = mode as u32;
+    let kind = match mode & S_IFMT {
+        0 | S_IFREG => FileType::File,
+        S_IFIFO => FileType::Fifo,
+        S_IFSOCK => FileType::Socket,
+        S_IFCHR | S_IFBLK => return -EPERM,
+        _ => return -EINVAL,
+    };
+    let abs = match user_at_path(dirfd, path) {
+        Ok(p) => p,
+        Err(e) => return -e,
+    };
+    let perm = mode & 0o7777 & !with_process(|p| p.umask);
+    match mounts::create(&abs, kind, perm) {
+        Ok(_) => {
+            crate::inotify::changed(&abs, crate::inotify::IN_CREATE, false, 0);
             0
         }
         Err(e) => -e,
@@ -2243,7 +2321,7 @@ pub fn poll_ready(fd: i32, events: i16) -> i16 {
             let input = events & POLLIN != 0 && crate::tty::input_ready();
             (if input { POLLIN } else { 0 }) | POLLOUT
         }
-        Kind::PipeRead(r) => match pipe::read_status(&r.pipe()) {
+        Kind::PipeRead(r) => match r.read_status() {
             (true, gone) => POLLIN | if gone { POLLHUP } else { 0 },
             (false, true) => POLLHUP,
             (false, false) => 0,
@@ -3879,7 +3957,7 @@ pub fn fast_poll(fds: u64, nfds: u64, timeout_ms: i64) -> Option<i64> {
             let h = f.fds.get(fd as usize).cloned().flatten()?.handle;
             let desc = crate::smp::try_lock_spinning(&h.desc)?;
             let revents = match &desc.kind {
-                Kind::PipeRead(r) => match pipe::fast_read_status(&r.pipe())? {
+                Kind::PipeRead(r) => match r.fast_read_status()? {
                     (true, gone) => POLLIN | if gone { POLLHUP } else { 0 },
                     (false, true) => POLLHUP,
                     (false, false) => 0,

@@ -1,0 +1,4 @@
+# Settings for /etc/init.d/local (your scripts in /etc/local.d, *.start at
+# boot and *.stop at shutdown). Before the console's login, so what they
+# print comes before its prompt.
+rc_before="palladium-login"

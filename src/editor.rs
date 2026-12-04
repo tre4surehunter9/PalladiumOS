@@ -168,7 +168,7 @@ impl Editor {
         let padded = alloc::format!("{:<width$}", &status[..cols.min(status.len())], width = cols);
         print!("{}", &padded[..cols]);
         WRITER.lock().set_color(
-            crate::vga_buffer::Color::Yellow,
+            crate::vga_buffer::Color::LightGray,
             crate::vga_buffer::Color::Black,
         );
 

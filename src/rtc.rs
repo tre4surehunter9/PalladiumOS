@@ -7,6 +7,9 @@ use x86_64::instructions::port::Port;
 
 /// Unix time (seconds since 1970-01-01 UTC) when the kernel booted.
 static BOOT_TIME: AtomicU64 = AtomicU64::new(0);
+/// What the date was set by (settimeofday, clock_settime, adjtimex: ntpd,
+/// `date -s`), in nanoseconds, on top of the CMOS clock's at boot.
+static OFFSET_NS: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
 
 fn cmos(reg: u8) -> u8 {
     unsafe {
@@ -64,7 +67,21 @@ pub fn init() {
 
 /// Current Unix time in nanoseconds.
 pub fn now_ns() -> u64 {
-    BOOT_TIME.load(Ordering::Relaxed) * 1_000_000_000 + crate::process::clock_ns()
+    let base = BOOT_TIME.load(Ordering::Relaxed) * 1_000_000_000 + crate::process::clock_ns();
+    (base as i64).saturating_add(OFFSET_NS.load(Ordering::Relaxed)).max(0) as u64
+}
+
+/// Set the date (Unix time in nanoseconds). Until the next boot: the CMOS
+/// clock stays as it is.
+pub fn set_ns(ns: u64) {
+    let base = BOOT_TIME.load(Ordering::Relaxed) * 1_000_000_000 + crate::process::clock_ns();
+    OFFSET_NS.store(ns as i64 - base as i64, Ordering::Relaxed);
+}
+
+/// Move the date by `delta` nanoseconds (adjtimex's offsets: stepped at
+/// once, not slewed).
+pub fn adjust_ns(delta: i64) {
+    OFFSET_NS.fetch_add(delta, Ordering::Relaxed);
 }
 
 /// Current Unix time in seconds.

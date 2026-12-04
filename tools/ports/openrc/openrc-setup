@@ -1,0 +1,50 @@
+#!/bin/dash
+# openrc-setup: make OpenRC PalladiumOS's init system at the next boot.
+# Copies its configuration's template (/usr/share/openrc/etc) into /etc
+# where files are missing (yours stay as they are), and names openrc-init
+# in /etc/palladium/init, which the kernel starts as PID 1.
+#   openrc-setup        set it up (then reboot)
+#   openrc-setup off    the kernel's own login at the next boot again
+set -e
+if [ "$(id -u)" != 0 ]; then
+    echo "openrc-setup: run it as root" >&2
+    exit 1
+fi
+if [ "${1:-}" = off ]; then
+    rm -f /etc/palladium/init
+    echo "The kernel's login at the next boot (OpenRC's files in /etc stay)."
+    exit 0
+fi
+T=/usr/share/openrc/etc
+cd "$T"
+find . -type d | while read -r d; do mkdir -p "/etc/$d"; done
+find . ! -type d | while read -r f; do
+    case $f in
+        # The services' scripts: always the current ones (they're code, as
+        # a package's; your settings are in /etc/conf.d, kept).
+        ./init.d/*) cp -a "$f" "/etc/$f" ;;
+        *) if [ ! -e "/etc/$f" ] && [ ! -L "/etc/$f" ]; then cp -a "$f" "/etc/$f"; fi ;;
+    esac
+done
+# (Older setups' runlevels lack the boot services added since: their links
+# came above, as missing files. An fstab of before them: the examples.)
+if grep -q 'mounts its disks itself (see /proc/mounts): nothing here' /etc/fstab 2>/dev/null; then
+    cp "$T/fstab" /etc/fstab
+fi
+# /var/run and /var/lock in memory, as on Linux (links to /run): pid files
+# of the last boot gone at each boot, instead of OpenRC's bootmisc finding
+# them stale.
+for d in run lock; do
+    t=/run; [ $d = lock ] && t=/run/lock
+    if [ -d /var/$d ] && [ ! -L /var/$d ]; then
+        rm -rf /var/$d && ln -s $t /var/$d
+    elif [ ! -e /var/$d ] && [ ! -L /var/$d ]; then
+        mkdir -p /var && ln -s $t /var/$d
+    fi
+done
+# (The group of /run/lock, which OpenRC makes; older disks lack it.)
+grep -q '^uucp:' /etc/group || echo 'uucp:x:14:' >> /etc/group
+mkdir -p /etc/palladium
+echo /usr/sbin/openrc-init > /etc/palladium/init
+echo "OpenRC is the init system from the next boot: reboot. (openrc-setup off undoes it.)"
+echo "Services you can add (rc-update add NAME default): dropbear (SSH), crond, ntpd, display (XDM's login screen)"

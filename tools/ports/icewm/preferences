@@ -41,3 +41,6 @@ OpenCommand="xfm"
 RunCommand=""
 ShutdownCommand="poweroff"
 RebootCommand="reboot"
+# Locking the screen (Ctrl+Alt+Del or the menu's Logout: Lock Workstation):
+# slock, which asks for your password.
+LockCommand="slock"

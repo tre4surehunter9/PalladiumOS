@@ -19,6 +19,10 @@ pub static FLAT_PROGRAMS: &[(&str, &[u8])] = &[
 pub const BUSYBOX_PREFERRED: &[&str] =
     &["cp", "date", "env", "grep", "head", "mv", "readlink", "sort", "tail", "touch", "uniq"];
 
+/// BusyBox tools PalladiumOS has no version of, linked into /bin by name
+/// (for OpenRC's services: crontab for crond's jobs, logger to syslog).
+pub const BUSYBOX_LINKED: &[&str] = &["crontab", "logger"];
+
 /// Where PalladiumOS's own versions of BUSYBOX_PREFERRED tools go.
 pub const REPLACED_DIR: &str = "/bin/palladium";
 
@@ -43,6 +47,11 @@ pub fn install() -> (usize, usize) {
         let mode = if matches!(*name, "su" | "passwd") { 0o4755 } else { 0o755 };
         let _ = crate::filesystem::chmod(&path, mode);
         if replaced {
+            let _ = crate::mounts::symlink("/bin/busybox", &alloc::format!("/bin/{}", name));
+        }
+    }
+    if find("busybox").is_some() {
+        for name in BUSYBOX_LINKED {
             let _ = crate::mounts::symlink("/bin/busybox", &alloc::format!("/bin/{}", name));
         }
     }

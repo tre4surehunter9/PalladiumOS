@@ -48,6 +48,21 @@ const CARD0: Ino = 61;
 
 pub struct DevFs;
 
+/// Sockets' names and named pipes made in /dev (syslogd's /dev/log), kept in
+/// memory until the next boot: (name, inode, kind, mode, owner, group). One
+/// list for every mount of /dev, as Linux's one devtmpfs.
+struct Made {
+    name: String,
+    ino: Ino,
+    kind: FileType,
+    perm: u32,
+    uid: u32,
+    gid: u32,
+}
+static MADE: spin::Mutex<Vec<Made>> = spin::Mutex::new(Vec::new());
+const MADE_BASE: Ino = 10_000;
+static NEXT_MADE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(MADE_BASE);
+
 /// /dev/input/eventN's N, for devices that exist.
 fn event_number(ino: Ino) -> Option<u8> {
     let n = ino.checked_sub(EVENT_BASE)? as usize;
@@ -80,7 +95,12 @@ impl FileSystem for DevFs {
                 let n: u8 = name.strip_prefix("event").and_then(|n| n.parse().ok()).ok_or(ENOENT)?;
                 event_number(EVENT_BASE + n as Ino).map(|n| EVENT_BASE + n as Ino).ok_or(ENOENT)
             }
-            ROOT => DEVICES.iter().position(|(n, _)| *n == name).map(|i| i as Ino + 2).ok_or(ENOENT),
+            ROOT => DEVICES
+                .iter()
+                .position(|(n, _)| *n == name)
+                .map(|i| i as Ino + 2)
+                .or_else(|| MADE.lock().iter().find(|m| m.name == name).map(|m| m.ino))
+                .ok_or(ENOENT),
             PTS_DIR => {
                 let n: u32 = name.parse().map_err(|_| ENOENT)?;
                 crate::pty::get(n).map(|_| PTS_BASE + n as Ino).ok_or(ENOENT)
@@ -90,6 +110,11 @@ impl FileSystem for DevFs {
     }
 
     fn meta(&mut self, ino: Ino) -> FsResult<Meta> {
+        if ino >= MADE_BASE {
+            let made = MADE.lock();
+            let m = made.iter().find(|m| m.ino == ino).ok_or(ENOENT)?;
+            return Ok(Meta { ino, kind: m.kind, size: 0, perm: m.perm, nlink: 1, mtime: 0, uid: m.uid, gid: m.gid });
+        }
         let (kind, perm, uid, gid) = if ino == ROOT || ino == PTS_DIR {
             (FileType::Dir, 0o755, 0, 0)
         } else if ino == SHM_DIR {
@@ -134,6 +159,7 @@ impl FileSystem for DevFs {
                     .enumerate()
                     .map(|(i, (n, d))| (n.to_string(), i as Ino + 2, FileType::CharDevice(*d)))
                     .collect();
+                v.extend(MADE.lock().iter().map(|m| (m.name.clone(), m.ino, m.kind)));
                 v.push(("pts".to_string(), PTS_DIR, FileType::Dir));
                 v.push(("shm".to_string(), SHM_DIR, FileType::Dir));
                 v.push(("input".to_string(), INPUT_DIR, FileType::Dir));
@@ -159,12 +185,30 @@ impl FileSystem for DevFs {
         }
     }
 
-    fn create(&mut self, _dir: Ino, _name: &str, _kind: FileType, _perm: u32) -> FsResult<Ino> {
-        Err(EPERM)
+    /// Sockets' names (bind: /dev/log) and named pipes can be made in /dev
+    /// itself (by root: it's mode 755); devices can't (they're all here).
+    fn create(&mut self, dir: Ino, name: &str, kind: FileType, perm: u32) -> FsResult<Ino> {
+        if dir != ROOT || !matches!(kind, FileType::Socket | FileType::Fifo) {
+            return Err(EPERM);
+        }
+        if self.lookup(ROOT, name).is_ok() || ["pts", "shm", "input", "dri"].contains(&name) {
+            return Err(crate::syscall::EEXIST);
+        }
+        let cred = crate::process::current_cred();
+        let ino = NEXT_MADE.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        MADE.lock().push(Made { name: name.to_string(), ino, kind, perm, uid: cred.euid, gid: cred.egid });
+        Ok(ino)
     }
 
-    fn remove(&mut self, _dir: Ino, _name: &str, _is_dir: bool) -> FsResult<()> {
-        Err(EPERM)
+    fn remove(&mut self, dir: Ino, name: &str, _is_dir: bool) -> FsResult<()> {
+        let mut made = MADE.lock();
+        match made.iter().position(|m| m.name == name) {
+            Some(i) if dir == ROOT => {
+                made.remove(i);
+                Ok(())
+            }
+            _ => Err(EPERM),
+        }
     }
 
     /// A pseudo-terminal's owner and mode can change (grantpt, and servers

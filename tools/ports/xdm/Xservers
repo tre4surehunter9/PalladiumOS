@@ -1,0 +1,3 @@
+# The X server XDM starts for the login screen and the session (the screen:
+# Xfbdev, on /dev/fb0). XDM adds -auth (only logged-in programs may connect).
+:0 local /usr/bin/Xfbdev :0 -nolisten tcp

@@ -119,7 +119,7 @@ const CELL_H: usize = 16;
 use noto_sans_mono_bitmap::{get_raster, FontWeight, RasterHeight};
 
 type Grid = [[ScreenChar; MAX_WIDTH]; MAX_HEIGHT];
-static mut GRID: Grid = [[ScreenChar { ascii_character: b' ', color_code: ColorCode(0x0e) }; MAX_WIDTH]; MAX_HEIGHT];
+static mut GRID: Grid = [[ScreenChar { ascii_character: b' ', color_code: ColorCode(0x07) }; MAX_WIDTH]; MAX_HEIGHT];
 
 /// Something was drawn into the framebuffer since the last take_dirty()
 /// (a virtio GPU is only shown what it's told changed).
@@ -317,7 +317,7 @@ lazy_static! {
     pub static ref WRITER: Mutex<Writer> = Mutex::new(Writer {
         column_position: 0,
         row_position: 0,
-        color_code: ColorCode::new(Color::Yellow, Color::Black),
+        color_code: ColorCode::new(Color::LightGray, Color::Black),
         grid: unsafe { &mut *core::ptr::addr_of_mut!(GRID) },
         width: EARLY_WIDTH,
         height: EARLY_HEIGHT,
@@ -734,7 +734,7 @@ impl Writer {
 
 // ---- ANSI escape sequences (used by user programs through the console) ----
 
-const DEFAULT_FG: u8 = Color::Yellow as u8;
+const DEFAULT_FG: u8 = Color::LightGray as u8;
 const DEFAULT_BG: u8 = Color::Black as u8;
 
 /// ANSI color number (0-7) to VGA color number.

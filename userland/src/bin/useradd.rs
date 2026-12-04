@@ -50,13 +50,16 @@ fn main(args: Args) -> i32 {
         eprintln!("useradd: user '{}' already exists", name);
         return 1;
     }
-    let uid = uid.unwrap_or_else(|| users().iter().map(|u| u.uid).filter(|&u| u >= 1000).max().map_or(1000, |m| m + 1));
+    // The next id among ordinary accounts' (1000-59999, as Linux's
+    // login.defs): system ones above (nobody: 65534) don't count.
+    let ordinary = |id: &u32| (1000..60000).contains(id);
+    let uid = uid.unwrap_or_else(|| users().iter().map(|u| u.uid).filter(ordinary).max().map_or(1000, |m| m + 1));
     if users().iter().any(|u| u.uid == uid) {
         eprintln!("useradd: UID {} is not unique", uid);
         return 1;
     }
     let gid = if group_by_name(name).is_some() || groups().iter().any(|g| g.gid == uid) {
-        groups().iter().map(|g| g.gid).max().unwrap_or(1000) + 1
+        groups().iter().map(|g| g.gid).filter(ordinary).max().unwrap_or(1000) + 1
     } else {
         uid
     };

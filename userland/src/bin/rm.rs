@@ -4,6 +4,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use userlib::{close, eprintln, for_each_entry, lstat, open, rmdir, strerror, unlink, ENOENT, O_DIRECTORY, O_RDONLY};
 
 userlib::entry!(main);
@@ -67,11 +69,24 @@ fn join<'a>(buf: &'a mut [u8; 1024], dir: &str, name: &str) -> &'a str {
 fn main(args: userlib::Args) -> i32 {
     let mut recursive = false;
     let mut force = false;
-    for arg in args.skip(1).filter(|a| a.starts_with('-') && a.len() > 1) {
+    // Options first, as POSIX: up to "--" (after it, names that start with
+    // "-" are files too: rm -- -file; scripts use it, like OpenRC's).
+    let mut paths: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
+    let mut options_done = false;
+    for arg in args.skip(1) {
+        if options_done || !arg.starts_with('-') || arg.len() == 1 {
+            paths.push(arg);
+            continue;
+        }
+        if arg == "--" {
+            options_done = true;
+            continue;
+        }
         for c in arg[1..].chars() {
             match c {
                 'r' | 'R' => recursive = true,
                 'f' => force = true,
+                'v' | 'i' | 'd' => {} // (verbose, interactive, empty dirs: unlink takes them as they are)
                 _ => {
                     eprintln!("rm: invalid option -- '{}'", c);
                     return 1;
@@ -81,16 +96,14 @@ fn main(args: userlib::Args) -> i32 {
     }
 
     let mut status = 0;
-    let mut any = false;
-    for path in args.skip(1).filter(|a| !a.starts_with('-') || a.len() == 1) {
-        any = true;
+    for &path in &paths {
         let r = if recursive { remove_tree(path) } else { unlink(path) };
         if r < 0 && !(force && r == -ENOENT) {
             eprintln!("rm: cannot remove '{}': {}", path, strerror(-r));
             status = 1;
         }
     }
-    if !any && !force {
+    if paths.is_empty() && !force {
         eprintln!("rm: missing operand");
         return 1;
     }

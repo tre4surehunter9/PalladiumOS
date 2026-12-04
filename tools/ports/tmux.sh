@@ -26,7 +26,11 @@ make -j"$(nproc)" >make.log 2>&1 && make install >install.log 2>&1 || { grep -B2
 # tmux 3.8 (GitHub release): its SHA-512 is the one Alpine's tmux pins.
 fetch tmux-3.8 https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz \
     e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
+# (tmux 3.8 asks pkg-config for tinfow first: only ncurses's own .pc files,
+# not the build machine's, and LIBTINFOW_* set so it takes ours.)
+PKG_CONFIG_LIBDIR="$X/lib/pkgconfig" PKG_CONFIG_PATH= \
 ./configure --host=x86_64-linux-musl --prefix=/usr CC="$PCC" \
+    LIBTINFOW_CFLAGS="-I$X/include/ncursesw" LIBTINFOW_LIBS="-L$X/lib -lncursesw" \
     CPPFLAGS="-I$L/include -I$X/include -I$X/include/ncursesw" LDFLAGS="-L$L/lib -L$X/lib -static" \
     LIBEVENT_CFLAGS="-I$L/include" LIBEVENT_LIBS="-L$L/lib -levent_core" \
     LIBTINFO_CFLAGS="-I$X/include/ncursesw" LIBTINFO_LIBS="-L$X/lib -lncursesw" \

@@ -251,6 +251,8 @@ pub struct Process {
     /// The program's arguments and path (for /proc and ps).
     pub argv: Vec<String>,
     pub exe: String,
+    /// Its environment as it started (/proc/PID/environ).
+    pub env: Vec<String>,
     /// Timer tick when the process was created.
     pub start_tick: u64,
     /// CPU time used, in ticks (not counting the current run).
@@ -314,7 +316,7 @@ pub const HEAP_MAX: u64 = 256 * 1024 * 1024;
 /// (TERM=ansi: the console speaks the standard ANSI sequences, and every
 /// system knows the name, which matters for programs on other machines
 /// reached over SSH.)
-pub const DEFAULT_ENV: &[&str] = &["PATH=/bin:/usr/bin", "HOME=/", "SHELL=/bin/sh", "TERM=ansi"];
+pub const DEFAULT_ENV: &[&str] = &["PATH=/bin:/usr/bin:/usr/sbin", "HOME=/", "SHELL=/bin/sh", "TERM=ansi"];
 
 impl Process {
     fn kernel_stack_top(&self) -> Option<u64> {
@@ -327,6 +329,30 @@ impl Process {
 /// stack pointer straight into `kernel_rsp` after the table lock is released.
 static TABLE: Mutex<BTreeMap<u64, Box<Process>>> = Mutex::new(BTreeMap::new());
 static NEXT_PID: AtomicU64 = AtomicU64::new(1);
+
+/// The init process (PID 1), when the kernel started one (an init system:
+/// /etc/palladium/init names it): orphans go to it, and it's protected
+/// from signals it hasn't asked for. 0: none (the kernel reaps orphans).
+static INIT_PID: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_init(pid: u64) {
+    INIT_PID.store(pid, Ordering::SeqCst);
+}
+
+pub fn init_pid() -> u64 {
+    INIT_PID.load(Ordering::SeqCst)
+}
+
+/// A signal from a program to the init that it doesn't handle (or can't:
+/// SIGKILL, SIGSTOP): dropped, as Linux does, so `kill -9 1` can't take
+/// the system down.
+fn init_protected(table: &BTreeMap<u64, Box<Process>>, tgid: u64, sig: i32) -> bool {
+    let init = init_pid();
+    if init == 0 || tgid != init || sig == 0 {
+        return false;
+    }
+    sig == SIGKILL || sig == SIGSTOP || table.get(&init).is_some_and(|p| p.actions[(sig - 1) as usize].handler == SIG_DFL)
+}
 /// "No process": what a core runs in its idle loop (smp::idle_loop).
 pub const IDLE: u64 = u64::MAX;
 
@@ -392,6 +418,7 @@ pub fn init() {
         wake_at: 0,
         argv: vec!["kernel".to_string()],
         exe: String::new(),
+        env: Vec::new(),
         start_tick: 0,
         affinity: u64::MAX,
         cpu_ticks: 0,
@@ -805,10 +832,28 @@ pub fn exit_current(reason: ExitReason) -> ! {
             p.state = State::Zombie(reason);
             p.ppid
         };
+        // Its children go to the init, if there is one (and it isn't this),
+        // else to the kernel. The init is told of any already gone.
+        let init = init_pid();
+        let reaper = if init != 0 && init != cur && table.contains_key(&init) { init } else { 0 };
+        if cur == init {
+            set_init(0);
+        }
+        let mut zombie_orphans = false;
         for p in table.values_mut() {
             if p.ppid == cur && p.pid != cur {
-                p.ppid = 0;
+                p.ppid = reaper;
+                zombie_orphans |= matches!(p.state, State::Zombie(_));
             }
+        }
+        if reaper != 0 && zombie_orphans {
+            if let Some(i) = table.get_mut(&reaper) {
+                if i.state == State::Waiting {
+                    i.state = State::Ready;
+                }
+            }
+            let info = child_info(&table, cur);
+            signal_info_locked(&mut table, reaper, SIGCHLD, info);
         }
         if let Some(parent) = table.get_mut(&ppid) {
             if parent.state == State::Waiting {
@@ -1177,7 +1222,7 @@ fn fork_with(frame: &SyscallFrame, kind: CloneKind, stack: u64) -> i64 {
             if thread { cur.mm.clone() } else { Arc::new(Mutex::new(cur.mm.lock().clone())) },
             (cur.pgid, cur.sid, cur.ctty),
             (cur.actions.clone(), cur.blocked),
-            cur.argv.clone(),
+            (cur.argv.clone(), cur.env.clone()),
             cur.exe.clone(),
             cur.cred.clone(),
             (cur.fs_base, cur.gs_base),
@@ -1226,7 +1271,8 @@ fn fork_with(frame: &SyscallFrame, kind: CloneKind, stack: u64) -> i64 {
         alarm_every: 0,
         wait_event: None,
         wake_at: 0,
-        argv,
+        argv: argv.0,
+        env: argv.1,
         exe,
         start_tick: ticks(),
         affinity: current_affinity(), // (inherited, as on Linux)
@@ -1411,6 +1457,7 @@ pub fn execve(frame: &mut SyscallFrame, path: u64, argv: u64, envp: u64) -> i64 
         closed_fds = Some(p.files.lock().close_on_exec());
         p.name = basename(&path);
         p.argv = argv.clone();
+        p.env = envp.clone();
         p.exe = crate::filesystem::normalize(&p.files.lock().cwd, &path);
         p.mm = Mm::new(); // the new program starts with an empty heap and no mmaps
         p.fs_base = 0;
@@ -1720,6 +1767,7 @@ fn spawn_as(bytes: &[u8], argv: &[&str], envp: &[&str], ppid: u64, ctty: u32) ->
         wake_at: 0,
         argv: argv.iter().map(|a| a.to_string()).collect(),
         exe: program_path(argv.first().copied().unwrap_or("")),
+        env: envp.iter().map(|e| e.to_string()).collect(),
         start_tick: ticks(),
         affinity: u64::MAX,
         cpu_ticks: 0,
@@ -1747,9 +1795,22 @@ pub fn run_program(bytes: &[u8], argv: &[&str]) -> Result<i32, &'static str> {
 }
 
 pub fn run_program_env(bytes: &[u8], argv: &[&str], envp: &[&str]) -> Result<i32, &'static str> {
+    run_program_inner(bytes, argv, envp, false)
+}
+
+/// Run the init (PID 1: an init system), as run_program_env: until it ends
+/// (it shouldn't). Orphans go to it meanwhile.
+pub fn run_init(bytes: &[u8], argv: &[&str], envp: &[&str]) -> Result<i32, &'static str> {
+    run_program_inner(bytes, argv, envp, true)
+}
+
+fn run_program_inner(bytes: &[u8], argv: &[&str], envp: &[&str], init: bool) -> Result<i32, &'static str> {
     assert_eq!(current_pid(), 0, "run_program must be called by the kernel");
     crate::tty::new_session();
     let pid = spawn(bytes, argv, envp)?;
+    if init {
+        set_init(pid);
+    }
     // The program's group gets the keyboard (Ctrl-C goes to it).
     FOREGROUND.store(pid, Ordering::SeqCst);
 
@@ -2471,7 +2532,9 @@ pub fn sys_kill(pid: u64, sig: u64) -> i64 {
         let pgid = table.get(&cur).map(|p| p.pgid).unwrap_or(0);
         table.values().filter(|p| p.pgid == pgid && p.pid != 0).map(|p| p.tgid).collect()
     } else if pid == -1 {
-        table.values().filter(|p| p.pid != 0 && p.tgid != my_tgid).map(|p| p.tgid).collect()
+        // (Everything but the caller and the init, as on Linux.)
+        let init = init_pid();
+        table.values().filter(|p| p.pid != 0 && p.tgid != my_tgid && (init == 0 || p.tgid != init)).map(|p| p.tgid).collect()
     } else {
         table.values().filter(|p| p.pgid == (-pid) as u64 && p.pid != 0).map(|p| p.tgid).collect()
     };
@@ -2486,7 +2549,9 @@ pub fn sys_kill(pid: u64, sig: u64) -> i64 {
     }
     let info = SigInfo::from_current(&table, SI_USER, 0);
     for t in permitted {
-        signal_process_info_locked(&mut table, t, sig, info);
+        if !init_protected(&table, t, sig) {
+            signal_process_info_locked(&mut table, t, sig, info);
+        }
     }
     0
 }
@@ -2504,6 +2569,9 @@ pub fn sys_tkill(tgid: u64, tid: u64, sig: u64) -> i64 {
     let allowed = me.euid == 0 || [me.ruid, me.euid].iter().any(|&u| u == t.cred.ruid || u == t.cred.suid);
     if !allowed {
         return -EPERM;
+    }
+    if init_protected(&table, t.tgid, sig as i32) {
+        return 0;
     }
     let info = SigInfo::from_current(&table, SI_TKILL, 0);
     signal_info_locked(&mut table, tid, sig as i32, info);
@@ -2531,6 +2599,9 @@ pub fn sys_rt_sigqueueinfo(tgid: u64, tid: u64, sig: u64, uinfo: u64) -> i64 {
     let allowed = cred.euid == 0 || [cred.ruid, cred.euid].iter().any(|&u| u == t.cred.ruid || u == t.cred.suid);
     if !allowed {
         return -EPERM;
+    }
+    if init_protected(&table, tgid, sig as i32) {
+        return 0;
     }
     let info = SigInfo::from_current(&table, code, value);
     if tid != 0 {
@@ -3318,6 +3389,7 @@ pub struct ProcInfo {
     pub pgid: u64,
     pub name: String,
     pub argv: Vec<String>,
+    pub env: Vec<String>,
     pub exe: String,
     pub cwd: String,
     /// 'R' running/ready, 'S' sleeping or waiting, 'Z' zombie.
@@ -3374,6 +3446,7 @@ pub fn snapshot(only: Option<u64>) -> Vec<ProcInfo> {
                 pgid: p.pgid,
                 name: p.name.clone(),
                 argv: p.argv.clone(),
+                env: p.env.clone(),
                 exe: p.exe.clone(),
                 cwd,
                 state: state_letter(p.state),

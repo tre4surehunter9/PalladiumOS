@@ -1640,7 +1640,7 @@ fn chown_chgrp_tools() {
     assert!(file("/tmp/own.ls").contains(" user   wheel "), "{}", file("/tmp/own.ls"));
     assert_eq!(sh("chgrp root /tmp/own && chown 0 /tmp/own && stat /tmp/own > /tmp/own.st"), 0);
     assert!(file("/tmp/own.st").contains("Uid: 0  Gid: 0"));
-    assert_eq!(sh("chown nobody /tmp/own"), 1, "unknown user");
+    assert_eq!(sh("chown no-such-user /tmp/own"), 1, "unknown user");
     assert_eq!(sh("su user -c 'chown user /tmp/own'"), 1, "only root gives files away");
 }
 
@@ -1812,7 +1812,7 @@ fn fastfetch_port_works() {
     let _ = filesystem::make_dir("/tmp");
     assert_eq!(sh("fastfetch --logo none > /tmp/ff 2>&1"), 0);
     let out = file("/tmp/ff");
-    for want in ["OS: PalladiumOS 0.7.8 x86_64", "Kernel: PalladiumOS 0.7.8", "Memory: ", "Disk (/): "] {
+    for want in ["OS: PalladiumOS 0.7.9 x86_64", "Kernel: PalladiumOS 0.7.9", "Memory: ", "Disk (/): "] {
         assert!(out.contains(want), "{:?} missing from:\n{}", want, out);
     }
     assert!(!out.contains("not implemented"), "{}", out);
@@ -2701,6 +2701,132 @@ fn weston_runs_and_shows_a_client() {
     // (seatd gives the console K_UNICODE back, as on Linux: decoded keys.)
     let kb = palladiumos::tty::keyboard_mode();
     assert!(kb == palladiumos::tty::K_XLATE || kb == palladiumos::tty::K_UNICODE, "and the keyboard (mode {})", kb);
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn the_date_can_be_set() {
+    // settimeofday / clock_settime (busybox date -s, ntpd's step), root only;
+    // the date then goes on from there.
+    let saved = palladiumos::rtc::now_ns();
+    let _ = filesystem::make_dir("/tmp");
+    assert_eq!(sh("busybox date -s '2031-05-06 07:08:09' > /dev/null"), 0);
+    assert_eq!(sh("busybox date -u +%Y-%m-%d > /tmp/date1"), 0);
+    assert_eq!(file("/tmp/date1").trim(), "2031-05-06");
+    let now = palladiumos::rtc::now_ns() / 1_000_000_000;
+    assert!((1_935_817_689..1_935_817_800).contains(&now), "{}", now); // 2031-05-06 07:08:09 UTC
+    // Not for ordinary users.
+    assert_ne!(sh("su user -c \"busybox date -s '2001-01-01 00:00:00'\" > /dev/null 2>&1"), 0);
+    assert_eq!(sh("busybox date -u +%Y > /tmp/date2"), 0);
+    assert_eq!(file("/tmp/date2").trim(), "2031");
+    palladiumos::rtc::set_ns(saved);
+    assert!(palladiumos::rtc::now_ns() / 1_000_000_000 < 1_900_000_000);
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn syslogd_takes_messages_on_dev_log() {
+    // BusyBox's syslogd binds /dev/log (a socket made in /dev), logger sends
+    // it a message, it writes it down; dmesg reads the kernel's log with
+    // syslog(2) (klogctl).
+    let _ = filesystem::make_dir("/tmp");
+    let _ = filesystem::remove("/tmp/msgs");
+    let status = sh("echo start > /tmp/steps; busybox timeout 20 busybox syslogd -n -O /tmp/msgs & echo bg >> /tmp/steps; \
+        i=0; while ! busybox test -S /dev/log && [ $i -lt 50 ]; do busybox sleep 0.1; i=$((i+1)); done; echo waited $i >> /tmp/steps; \
+        busybox timeout 5 busybox logger -t probe 'hello syslog'; echo logged $? >> /tmp/steps; busybox sleep 1; \
+        busybox pkill syslogd; echo killed >> /tmp/steps; wait; echo done >> /tmp/steps");
+    assert_eq!(status, 0, "{}", file("/tmp/steps"));
+    let msgs = file("/tmp/msgs");
+    assert!(msgs.contains("probe: hello syslog"), "{}", msgs);
+    assert_eq!(sh("rm -f /dev/log; busybox timeout 10 busybox dmesg > /tmp/dmesg.out; echo dmesg $? >> /tmp/steps"), 0, "{}", file("/tmp/steps"));
+    assert!(filesystem::read_file("/dev/log").is_err(), "removed");
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn named_pipes_work() {
+    // mkfifo (mknod S_IFIFO): a FIFO file, whose readers and writers meet
+    // through it (each open waits for the other side); device files can't be
+    // made (/dev has every device).
+    let _ = filesystem::make_dir("/tmp");
+    let _ = filesystem::remove("/tmp/ff");
+    assert_eq!(sh("busybox mkfifo /tmp/ff && busybox stat -c %F /tmp/ff > /tmp/ff-type"), 0);
+    assert_eq!(file("/tmp/ff-type").trim(), "fifo");
+    assert_eq!(sh("echo through the fifo > /tmp/ff & cat /tmp/ff > /tmp/ff-out; wait"), 0);
+    assert_eq!(file("/tmp/ff-out"), "through the fifo\n");
+    assert_ne!(sh("busybox mknod /tmp/dev c 1 3 2> /dev/null"), 0, "no device files");
+    let _ = filesystem::remove("/tmp/ff");
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn xfs_disks_mount_and_read() {
+    // An XFS disk made by Linux's mkfs.xfs (tests/fixtures/xfs.img.gz, as
+    // /dev/vdd), mounted with mount(2) and read: each of XFS's directory
+    // formats (in the inode, one block, leaf, B+tree), a file in extents,
+    // symlinks in the inode and in a block. Read-only.
+    if palladiumos::virtio_blk::count() < 4 {
+        palladiumos::serial_print!("(skipped: no XFS disk) ");
+        return;
+    }
+    let _ = filesystem::make_dir("/mnt");
+    let _ = filesystem::make_dir("/mnt/xfs");
+    let _ = filesystem::make_dir("/tmp");
+    let status = sh("busybox mount -t xfs /dev/vdd /mnt/xfs 2> /tmp/xm");
+    assert_eq!(status, 0, "mount: {}", file("/tmp/xm"));
+    assert_eq!(file("/mnt/xfs/hello.txt"), "hello from xfs\n");
+    // The big file, all of it.
+    let big = filesystem::read_bytes("/mnt/xfs/big.bin").expect("big.bin");
+    let want: Vec<u8> = (0..40000).flat_map(|i| alloc::format!("{:08} line of the big file\n", i).into_bytes()).collect();
+    assert!(big == want, "big.bin: {} bytes, {} wanted", big.len(), want.len());
+    assert_eq!(file("/mnt/xfs/empty"), "");
+    // Directories in every format.
+    assert_eq!(sh("ls /mnt/xfs/block | wc -l > /tmp/x1; ls /mnt/xfs/leaf | wc -l > /tmp/x2; ls /mnt/xfs/node | wc -l > /tmp/x3"), 0);
+    assert_eq!(file("/tmp/x1").trim(), "60", "the block directory");
+    assert_eq!(file("/tmp/x2").trim(), "400", "the leaf directory");
+    assert_eq!(file("/tmp/x3").trim(), "4000", "the B+tree directory");
+    assert_eq!(file("/mnt/xfs/block/f60"), "hello from xfs\n");
+    assert!(filesystem::read_file("/mnt/xfs/leaf/entry-number-400").is_ok());
+    assert!(filesystem::read_file("/mnt/xfs/node/a-rather-long-file-name-number-3999").is_ok());
+    assert!(filesystem::read_file("/mnt/xfs/node/no-such-name").is_err());
+    // Symlinks: in the inode, and in a block of their own.
+    assert_eq!(file("/mnt/xfs/short"), "hello from xfs\n");
+    assert_eq!(sh("readlink /mnt/xfs/long > /tmp/x4"), 0);
+    let seg = "y".repeat(99);
+    assert_eq!(file("/tmp/x4").trim_end(), [seg.as_str(); 10].join("/"));
+    // Owners, /proc/mounts, and read-only.
+    assert_eq!(sh("busybox stat -c %u /mnt/xfs/big.bin > /tmp/x5"), 0);
+    assert_eq!(file("/tmp/x5").trim(), "1000");
+    assert_eq!(sh("cat /proc/mounts > /tmp/x8"), 0); // (proc files: read as programs do)
+    assert!(file("/tmp/x8").contains("/dev/vdd /mnt/xfs xfs"), "{}", file("/tmp/x8"));
+    assert_ne!(sh("touch /mnt/xfs/new 2> /tmp/x6"), 0, "XFS is read-only");
+    assert_eq!(sh("busybox umount /mnt/xfs"), 0);
+    assert!(filesystem::read_file("/mnt/xfs/hello.txt").is_err(), "unmounted");
+    assert_eq!(sh("busybox mount -t xfs /dev/vdd /mnt/xfs && cat /mnt/xfs/hello.txt > /tmp/x7 && busybox umount /mnt/xfs"), 0);
+    assert_eq!(file("/tmp/x7"), "hello from xfs\n");
+    // From /etc/fstab, as OpenRC's localmount does it (BusyBox's mount -a).
+    let fstab = filesystem::read_file("/etc/fstab").ok();
+    filesystem::write_file("/etc/fstab", "# test\n/dev/vdd /mnt/xfs xfs ro 0 0\n").unwrap();
+    assert_eq!(sh("busybox mount -a -t noproc,nosysfs,nodevtmpfs,notmpfs && cat /mnt/xfs/hello.txt > /tmp/x9 && busybox umount /mnt/xfs"), 0);
+    assert_eq!(file("/tmp/x9"), "hello from xfs\n");
+    match fstab {
+        Some(t) => filesystem::write_file("/etc/fstab", &t).unwrap(),
+        None => { let _ = filesystem::remove("/etc/fstab"); }
+    }
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn an_init_gets_orphans_and_is_protected() {
+    // A program run as the init (PID 1's role: openrc-init): orphans come to
+    // it, and signals it doesn't handle are dropped (test_init).
+    let Some(bytes) = c_program("test_init") else { return };
+    let _ = filesystem::make_dir("/tmp");
+    let status = palladiumos::process::run_init(bytes, &["test_init"], palladiumos::process::DEFAULT_ENV);
+    let out = filesystem::read_file("/tmp/init.out").unwrap_or_default();
+    assert_eq!(status, Ok(0), "{}", out);
+    assert!(out.contains("all checks passed"), "{}", out);
+    assert_eq!(palladiumos::process::init_pid(), 0, "no init once it's gone");
     assert!(only_kernel_left(), "{:?}", process::list());
 }
 

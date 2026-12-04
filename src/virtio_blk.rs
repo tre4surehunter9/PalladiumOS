@@ -34,6 +34,17 @@ pub struct VirtioBlk {
     sectors: u64,
     flush: bool,
     bounce: (u64, *mut u8),
+    /// Its PCI position (free again when this is dropped: an unmounted
+    /// disk can be mounted again, and set up afresh).
+    key: (u8, u8, u8),
+}
+
+impl Drop for VirtioBlk {
+    fn drop(&mut self) {
+        // (Its queue's pages stay allocated: setting the device up again
+        // resets it and gives it new ones.)
+        TAKEN.lock().retain(|k| *k != self.key);
+    }
 }
 
 unsafe impl Send for VirtioBlk {}
@@ -51,7 +62,7 @@ impl VirtioBlk {
         let phys = first.start_address().as_u64();
         let bounce = (phys, crate::memory::phys_to_virt(phys) as *mut u8);
         dev.start();
-        Some(VirtioBlk { _dev: dev, queue, sectors, flush: features & F_FLUSH != 0, bounce })
+        Some(VirtioBlk { _dev: dev, queue, sectors, flush: features & F_FLUSH != 0, bounce, key: (pci.bus, pci.slot, pci.func) })
     }
 
     /// One request: `kind` at `sector`, with `len` bytes of the bounce

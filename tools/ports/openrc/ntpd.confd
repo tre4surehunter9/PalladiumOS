@@ -1,0 +1,3 @@
+# Settings for network time (/etc/init.d/ntpd): ntpd's options.
+# -p SERVER  a server to ask (several -p: several)   -l  serve the time too
+NTPD_OPTS="-p pool.ntp.org"

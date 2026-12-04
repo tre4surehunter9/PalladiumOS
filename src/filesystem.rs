@@ -248,6 +248,7 @@ pub fn init_default_files() {
     // ~/.config/fastfetch/config.jsonc).
     let _ = write_file("/etc/xdg/fastfetch/config.jsonc", FASTFETCH_CONFIG);
     init_users();
+    add_system_accounts();
     init_sudoers();
 }
 
@@ -277,6 +278,29 @@ fn init_sudoers() {
     let _ = chmod("/etc/sudoers", 0o440);
 }
 
+/// Accounts that services and programs expect, added to older systems'
+/// files when missing: nobody and nogroup (uid and gid 65534: what slock,
+/// and daemons dropping their privileges, become; no login), and uucp (the
+/// group of /run/lock).
+fn add_system_accounts() {
+    let add = |path: &str, name: &str, line: &str| {
+        if let Ok(text) = read_file(path) {
+            if !text.lines().any(|l| l.split(':').next() == Some(name)) {
+                let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+                let mode = if path == "/etc/shadow" { Some(0o600) } else { None };
+                let _ = write_file(path, &alloc::format!("{text}{sep}{line}\n"));
+                if let Some(m) = mode {
+                    let _ = chmod(path, m);
+                }
+            }
+        }
+    };
+    add("/etc/passwd", "nobody", "nobody:x:65534:65534:nobody:/nonexistent:/bin/false");
+    add("/etc/shadow", "nobody", "nobody:!:0:0:99999:7:::");
+    add("/etc/group", "uucp", "uucp:x:14:");
+    add("/etc/group", "nogroup", "nogroup:x:65534:");
+}
+
 /// Set the owner of a file (kernel helper; no permission checks).
 pub fn chown(path: &str, uid: u32, gid: u32) -> Result<(), &'static str> {
     let loc = mounts::resolve(path).map_err(message)?;
@@ -292,7 +316,8 @@ fn init_users() {
     }
     let _ = make_dir("/etc");
     let _ = write_file("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:User:/home/user:/bin/sh\n");
-    let _ = write_file("/etc/group", "root:x:0:\nwheel:x:10:root,user\nuser:x:1000:\n");
+    // (uucp: the group of /run/lock, as Linux systems have it.)
+    let _ = write_file("/etc/group", "root:x:0:\nwheel:x:10:root,user\nuucp:x:14:\nuser:x:1000:\n");
     // Empty password fields: log in without a password (set one with passwd).
     let _ = write_file("/etc/shadow", "root::0:0:99999:7:::\nuser::0:0:99999:7:::\n");
     let _ = chmod("/etc/shadow", 0o600);

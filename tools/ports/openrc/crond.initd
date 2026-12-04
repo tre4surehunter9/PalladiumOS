@@ -1,0 +1,21 @@
+#!/usr/sbin/openrc-run
+# Copyright (c) 2026 tre4surehunter9
+# Scheduled jobs (BusyBox's crond): each account's crontab (crontab -e;
+# kept in /var/spool/cron/crontabs). Settings: /etc/conf.d/crond.
+#   rc-update add crond default
+
+description="Scheduled jobs (BusyBox crond)"
+command="/bin/busybox"
+command_args="crond -f ${CROND_OPTS}"
+supervisor=supervise-daemon
+
+depend() {
+	need localmount
+	use logger
+}
+
+start_pre() {
+	checkpath -d -m 0755 /var/spool
+	checkpath -d -m 0755 /var/spool/cron
+	checkpath -d -m 0755 /var/spool/cron/crontabs
+}
