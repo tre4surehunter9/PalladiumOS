@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="screenshots/Screenshot_20261113_184154.png" alt="PalladiumOS running a desktop" width="820">
+  <img src="screenshots/Screenshot_20261204_102343.png" alt="PalladiumOS running a desktop" width="820">
 </p>
 
 <blockquote>
