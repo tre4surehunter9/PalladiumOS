@@ -438,9 +438,10 @@ fn test_extra_args(kernel: &Path, test: bool) -> Vec<&'static str> {
 
 /// KVM, when this machine has it (/dev/kvm usable) and PALLADIUM_NO_KVM
 /// isn't set: QEMU runs PalladiumOS on the processor itself, many times
-/// faster, as the host CPU (`-cpu host`: its features; programs still see
-/// no AVX, since the kernel doesn't enable AVX state, OSXSAVE). Not when the
-/// arguments choose an accelerator themselves.
+/// faster, as the host CPU (`-cpu host`: its features, AVX too: the kernel
+/// saves the AVX state). Not when the arguments choose an accelerator
+/// themselves. When /dev/kvm is there but can't be opened (you're not in the
+/// kvm group), it says so: without KVM everything is many times slower.
 ///
 /// And on the q35 machine (disks on AHCI) unless the arguments pick one:
 /// under KVM, QEMU's IDE disks finish each PIO sector slowly (~20 ms here,
@@ -448,9 +449,21 @@ fn test_extra_args(kernel: &Path, test: bool) -> Vec<&'static str> {
 fn kvm_args(args: &[&str]) -> Vec<&'static str> {
     if std::env::var_os("PALLADIUM_NO_KVM").is_some()
         || args.iter().any(|a| *a == "-enable-kvm" || *a == "-accel" || a.contains("accel="))
-        || std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_err()
     {
         return Vec::new();
+    }
+    match std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm") {
+        Ok(_) => {}
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                eprintln!(
+                    "palladium-runner: no KVM: /dev/kvm is there, but you can't open it (not in its group?). \
+                     Without it QEMU emulates the CPU, many times slower. Fix: sudo gpasswd -a \"$USER\" kvm, \
+                     then log in again. (PALLADIUM_NO_KVM=1 hides this.)"
+                );
+            }
+            return Vec::new();
+        }
     }
     let mut out = vec!["-enable-kvm", "-cpu", "host"];
     if !args.iter().any(|a| *a == "-machine" || *a == "-M") {
