@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <title>PalladiumOS wallpaper</title>
+  <defs>
+    <radialGradient id="sky" cx="0.5" cy="0.42" r="0.8">
+      <stop offset="0" stop-color="#2f4357"/>
+      <stop offset="0.55" stop-color="#1d2a38"/>
+      <stop offset="1" stop-color="#10171f"/>
+    </radialGradient>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#34475b"/>
+      <stop offset="1" stop-color="#18222d"/>
+    </linearGradient>
+    <linearGradient id="silver" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.5" stop-color="#d9dfe5"/>
+      <stop offset="0.52" stop-color="#b9c2cb"/>
+      <stop offset="1" stop-color="#eef1f4"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)"/>
+  <g transform="translate(820,300)" opacity="0.92">
+    <rect x="0" y="0" width="280" height="280" rx="48" fill="url(#bg)" stroke="#7fa7cf" stroke-opacity="0.3" stroke-width="2"/>
+    <rect x="13" y="13" width="254" height="254" rx="37" fill="none" stroke="#7fa7cf" stroke-opacity="0.35" stroke-width="1.5"/>
+    <text x="32" y="64" font-family="Noto Sans, sans-serif" font-weight="600" font-size="26" fill="#7fb2e5">46</text>
+    <text x="140" y="172" text-anchor="middle" font-family="Noto Sans, sans-serif" font-weight="800" font-size="112" fill="url(#silver)" letter-spacing="-3">Pd</text>
+    <rect x="93" y="188" width="94" height="3" rx="1.5" fill="#7fb2e5"/>
+    <text x="140" y="222" text-anchor="middle" font-family="Noto Sans, sans-serif" font-weight="600" font-size="22" fill="#e6ebf0">Palladium</text>
+    <text x="140" y="248" text-anchor="middle" font-family="Noto Sans, sans-serif" font-size="16" fill="#9fb0c1">106.42</text>
+  </g>
+  <text x="960" y="650" text-anchor="middle" font-family="Noto Sans, sans-serif" font-weight="700" font-size="44" fill="#c9d3dd" fill-opacity="0.55" letter-spacing="2">PalladiumOS</text>
+</svg>

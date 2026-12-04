@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=DOSBox
+Comment=DOS games
+Exec=dosbox
+Icon=applications-games
+Categories=Game;

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=fastfetch
+Comment=About this system
+Exec=foot --hold fastfetch
+Icon=dialog-information
+Categories=System;

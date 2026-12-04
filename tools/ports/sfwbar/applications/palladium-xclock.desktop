@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Clock
+Comment=xclock
+Exec=xclock
+Icon=clock
+Categories=Utility;Clock;

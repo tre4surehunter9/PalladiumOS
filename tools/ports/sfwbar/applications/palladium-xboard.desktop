@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=XBoard
+Comment=Chess
+Exec=xboard
+Icon=applications-games
+Categories=Game;BoardGame;

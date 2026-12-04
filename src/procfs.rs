@@ -43,7 +43,7 @@ const SYSTEM: &[(&str, Ino)] =
 // Files in /proc/PID: (name, number).
 const P_DIR: u64 = 0;
 const P_FILES: &[(&str, u64)] =
-    &[("cmdline", 1), ("cwd", 2), ("environ", 9), ("exe", 3), ("fd", 4), ("stat", 5), ("statm", 7), ("status", 6), ("task", 8)];
+    &[("cmdline", 1), ("comm", 10), ("cwd", 2), ("environ", 9), ("exe", 3), ("fd", 4), ("maps", 11), ("stat", 5), ("statm", 7), ("status", 6), ("task", 8)];
 const P_FD_DIR: u64 = 4;
 /// /proc/PID/task: the process's threads, each entry the same as /proc/TID
 /// (htop reads processes through it).
@@ -67,6 +67,12 @@ fn proc_info(pid: u64) -> FsResult<ProcInfo> {
     process::snapshot(Some(pid)).into_iter().find(|p| !p.kernel).ok_or(ENOENT)
 }
 
+/// How many threads process `tgid` has (stat's num_threads, status's
+/// Threads).
+fn threads(tgid: u64) -> usize {
+    process::list_threads(tgid).max(1)
+}
+
 pub struct ProcFs;
 
 impl ProcFs {
@@ -82,6 +88,9 @@ impl ProcFs {
                 }
                 // environ: the environment it started with, NUL-separated.
                 9 => p.env.iter().map(|e| alloc::format!("{e}\0")).collect(),
+                // comm: its name (what htop and ps show for threads too).
+                10 => format!("{}\n", p.name),
+                11 => maps(&p),
                 5 => stat_line(&p),
                 6 => status(&p),
                 // statm: size, resident, shared, text, lib, data, dt (pages)
@@ -163,6 +172,33 @@ fn kib(pages: u64) -> u64 {
     pages * 4
 }
 
+/// /proc/PID/maps: the program's memory, as Linux lists it (start-end,
+/// rwxp/s, offset, device, inode, name): the mmap'd ranges (no file names:
+/// they aren't kept), the heap and the stack.
+fn maps(p: &ProcInfo) -> String {
+    let mut out = String::new();
+    let line = |out: &mut String, start: u64, end: u64, prot: u64, shared: bool, name: &str| {
+        let r = if prot & 1 != 0 { 'r' } else { '-' };
+        let w = if prot & 2 != 0 { 'w' } else { '-' };
+        let x = if prot & 4 != 0 { 'x' } else { '-' };
+        let s = if shared { 's' } else { 'p' };
+        let pad = if name.is_empty() { "" } else { "                          " };
+        out.push_str(&format!("{start:08x}-{end:08x} {r}{w}{x}{s} 00000000 00:00 0 {pad}{name}\n"));
+    };
+    let heap = (process::HEAP_BASE, p.brk);
+    let mut regions: alloc::vec::Vec<(u64, u64, u64, bool, &str)> = p.maps.iter().map(|&(a, b, pr, sh)| (a, b, pr, sh, "")).collect();
+    if heap.1 > heap.0 {
+        regions.push((heap.0, heap.1, 3, false, "[heap]"));
+    }
+    let top = crate::usermode::STACK_TOP;
+    regions.push((top - crate::usermode::STACK_MAX, top, 3, false, "[stack]"));
+    regions.sort_by_key(|r| r.0);
+    for (a, b, pr, sh, name) in regions {
+        line(&mut out, a, b, pr, sh, name);
+    }
+    out
+}
+
 fn status(p: &ProcInfo) -> String {
     let state = match p.state {
         'R' => "R (running)",
@@ -172,7 +208,7 @@ fn status(p: &ProcInfo) -> String {
     };
     format!(
         "Name:\t{}\nState:\t{}\nTgid:\t{}\nPid:\t{}\nPPid:\t{}\nPGid:\t{}\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\n\
-         FDSize:\t{}\nVmSize:\t{} kB\nVmRSS:\t{} kB\nVmData:\t{} kB\nThreads:\t1\n\
+         FDSize:\t{}\nVmSize:\t{} kB\nVmRSS:\t{} kB\nVmData:\t{} kB\nThreads:\t{}\n\
          SigPnd:\t{:016x}\nSigBlk:\t{:016x}\nSigIgn:\t{:016x}\nSigCgt:\t{:016x}\n",
         p.name,
         state,
@@ -192,6 +228,7 @@ fn status(p: &ProcInfo) -> String {
         kib(p.pages),
         kib(p.pages),
         p.heap / 1024,
+        threads(p.tgid),
         p.signals[0],
         p.signals[1],
         p.signals[2],
@@ -205,7 +242,7 @@ fn stat_line(p: &ProcInfo) -> String {
     let to_hz = |ticks: u64| ticks * process::TICK_NS / 10_000_000;
     format!(
         // All 52 fields, as on Linux (exit_signal: SIGCHLD).
-        "{} ({}) {} {} {} {} 0 -1 0 0 0 0 0 {} 0 0 0 20 0 1 0 {} {} {} 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+        "{} ({}) {} {} {} {} 0 -1 0 0 0 0 0 {} 0 0 0 20 0 {} 0 {} {} {} 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
         p.pid,
         p.name,
         p.state,
@@ -213,6 +250,7 @@ fn stat_line(p: &ProcInfo) -> String {
         p.pgid,
         p.pgid, // session
         to_hz(p.cpu_ticks), // utime
+        threads(p.tgid), // num_threads
         to_hz(p.start_tick), // starttime
         p.pages * 4096, // vsize
         p.pages, // rss (pages)
@@ -361,6 +399,7 @@ impl FileSystem for ProcFs {
                 P_DIR | P_FD_DIR | P_TASK_DIR => (FileType::Dir, 0o555),
                 2 | 3 => (FileType::Symlink, 0o777),
                 9 => (FileType::File, 0o400), // (environ: its owner's only, as on Linux)
+                11 => (FileType::File, 0o444),
                 f if f >= P_FD_BASE => {
                     if !p.fds.iter().any(|(n, _)| *n as u64 == f - P_FD_BASE) {
                         return Err(ENOENT);
@@ -420,7 +459,11 @@ impl FileSystem for ProcFs {
             out.push(("net".to_string(), NET_DIR, FileType::Dir));
             out.push(("sys".to_string(), SYS_DIR, FileType::Dir));
             out.push(("bus".to_string(), BUS_DIR, FileType::Dir));
-            for p in process::snapshot(None).into_iter().filter(|p| !p.kernel) {
+            // Processes only (thread-group leaders), as Linux lists them: a
+            // thread's /proc/TID opens when named, but isn't listed (it's in
+            // its process's task/). Listing threads made htop take each for a
+            // process of its own (user -1, no memory).
+            for p in process::snapshot(None).into_iter().filter(|p| !p.kernel && p.pid == p.tgid) {
                 out.push((p.pid.to_string(), pid_ino(p.pid, P_DIR), FileType::Dir));
             }
             return Ok(out);
@@ -458,7 +501,8 @@ impl FileSystem for ProcFs {
 
     fn readlink(&mut self, ino: Ino) -> FsResult<String> {
         if ino == SELF {
-            return Ok(process::current_pid().to_string());
+            // The process, as on Linux (a thread's own is in task/).
+            return Ok(process::current_tgid().to_string());
         }
         let (pid, file) = split(ino).ok_or(EINVAL)?;
         let p = proc_info(pid)?;

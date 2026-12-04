@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=htop
+Comment=Processes, CPU and memory
+Exec=foot htop
+Icon=utilities-system-monitor
+Categories=System;Monitor;

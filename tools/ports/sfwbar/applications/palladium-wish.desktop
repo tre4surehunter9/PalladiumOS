@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Tk widget tour
+Comment=Tcl/Tk's demos
+Exec=wish /usr/lib/tk8.6/demos/widget
+Icon=applications-development
+Categories=Development;

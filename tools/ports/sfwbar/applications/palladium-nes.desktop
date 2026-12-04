@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=NES games
+Comment=The NES emulator
+Exec=nes
+Icon=applications-games
+Categories=Game;

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=xfm
+Comment=File manager
+Exec=xfm
+Icon=system-file-manager
+Categories=System;FileManager;

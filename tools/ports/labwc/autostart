@@ -1,3 +1,9 @@
 # Programs labwc starts with it (yours: ~/.config/labwc/autostart).
-# The taskbar: windows, the start menu, a clock.
+# The wallpaper (a navy color without the picture), and the taskbar:
+# windows, the application menu, a clock.
+if [ -f /usr/share/backgrounds/palladiumos.png ]; then
+    swaybg -i /usr/share/backgrounds/palladiumos.png -m fill >/dev/null 2>&1 &
+else
+    swaybg -c "#1d2a38" >/dev/null 2>&1 &
+fi
 sfwbar >/dev/null 2>&1 &

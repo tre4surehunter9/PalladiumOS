@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Lua
+Comment=Lua 5.4
+Exec=foot lua
+Icon=text-x-script
+Categories=Development;

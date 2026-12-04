@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=nano
+Comment=Text editor
+Exec=foot nano
+Icon=accessories-text-editor
+Categories=Utility;TextEditor;

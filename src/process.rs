@@ -3415,6 +3415,10 @@ pub struct ProcInfo {
     pub name: String,
     pub argv: Vec<String>,
     pub env: Vec<String>,
+    /// Its memory: the mmap'd ranges (start, end, protection, shared) and
+    /// the heap's end (/proc/PID/maps).
+    pub maps: Vec<(u64, u64, u64, bool)>,
+    pub brk: u64,
     pub exe: String,
     pub cwd: String,
     /// 'R' running/ready, 'S' sleeping or waiting, 'Z' zombie.
@@ -3445,6 +3449,11 @@ fn state_letter(s: State) -> char {
 }
 
 /// Information about every process (or just `only`).
+/// How many live threads process `tgid` has.
+pub fn list_threads(tgid: u64) -> usize {
+    TABLE.lock().values().filter(|p| p.tgid == tgid && !matches!(p.state, State::Zombie(_))).count()
+}
+
 pub fn snapshot(only: Option<u64>) -> Vec<ProcInfo> {
     let now = ticks();
     let cur = current_pid();
@@ -3463,7 +3472,10 @@ pub fn snapshot(only: Option<u64>) -> Vec<ProcInfo> {
                 let files = p.files.lock();
                 (files.cwd.clone(), files.describe())
             };
-            let brk = p.mm.lock().brk;
+            let (brk, maps) = {
+                let mm = p.mm.lock();
+                (mm.brk, mm.maps.iter().map(|m| (m.start, m.end, m.prot, m.is_shared())).collect())
+            };
             ProcInfo {
                 pid: p.pid,
                 tgid: p.tgid,
@@ -3472,6 +3484,8 @@ pub fn snapshot(only: Option<u64>) -> Vec<ProcInfo> {
                 name: p.name.clone(),
                 argv: p.argv.clone(),
                 env: p.env.clone(),
+                maps,
+                brk,
                 exe: p.exe.clone(),
                 cwd,
                 state: state_letter(p.state),

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=XTerm
+Comment=X's terminal
+Exec=xterm
+Icon=utilities-terminal
+Categories=System;TerminalEmulator;

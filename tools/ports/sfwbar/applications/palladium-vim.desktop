@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Vim
+Comment=Text editor
+Exec=foot vim
+Icon=accessories-text-editor
+Categories=Utility;TextEditor;

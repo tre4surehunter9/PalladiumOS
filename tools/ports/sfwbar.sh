@@ -122,12 +122,14 @@ if ! done_ hicolor; then
     meson_port hicolor
 fi
 # ---- sfwbar 1.0_beta17: the optional modules whose libraries aren't here
-# (sound servers, MPD, Bluetooth, NetworkManager...) left out.
+# (sound servers, MPD, Bluetooth, NetworkManager...) left out. Its
+# application menu (appmenu: the start button's) is built from the
+# programs' entries in /usr/share/applications.
 if ! done_ sfwbar; then
     fetch sfwbar-1.0_beta17 https://github.com/LBCrion/sfwbar/archive/refs/tags/v1.0_beta17.tar.gz \
         a4915bc7dd0873c45d0d6b01b070e39a91fd16cfadf730d6a9e48db68a8cd09e
     meson_port sfwbar -Dalsa=disabled -Dbluez=disabled -Ddbus=disabled -Diwd=disabled -Dnm=disabled -Dpulse=disabled \
-        -Dpipewire=disabled -Dmpd=disabled -Dxkb=disabled -Dappmenu=disabled -Dncenter=disabled -Dbsdctl=disabled \
+        -Dpipewire=disabled -Dmpd=disabled -Dxkb=disabled -Dappmenu=enabled -Dncenter=disabled -Dbsdctl=disabled \
         -Dbuild-docs=disabled
 fi
 
@@ -144,6 +146,11 @@ for d in sfwbar icons/hicolor themes gtk-3.0; do
         rm -rf "$SYSROOT/share/$d" && cp -a "$R/usr/share/$d" "$SYSROOT/share/$d"
     fi
 done
+# The programs' entries for the application menu: PalladiumOS's
+# (tools/ports/sfwbar/applications/) and foot's own.
+mkdir -p "$SYSROOT/share/applications"
+install -m 644 "$ROOT"/tools/ports/sfwbar/applications/*.desktop "$SYSROOT/share/applications/"
+cp "$R"/usr/share/applications/org.codeberg.dnkl.foot.desktop "$SYSROOT/share/applications/" 2>/dev/null
 # GTK's settings' schemas, compiled here (the format is the same everywhere).
 cp "$R"/usr/share/glib-2.0/schemas/*.xml "$SYSROOT/share/glib-2.0/schemas/" 2>/dev/null
 glib-compile-schemas "$SYSROOT/share/glib-2.0/schemas"

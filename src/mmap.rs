@@ -250,6 +250,13 @@ pub struct Map {
     shared: Option<(Arc<SharedMem>, u64)>,
 }
 
+impl Map {
+    /// Shared (MAP_SHARED, System V shared memory) rather than private.
+    pub fn is_shared(&self) -> bool {
+        self.shared.is_some()
+    }
+}
+
 type Maps = Vec<Map>;
 
 /// Is any page in [start, end) mapped, or reserved by an earlier mmap?
