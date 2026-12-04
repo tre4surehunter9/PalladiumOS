@@ -42,6 +42,7 @@ COMMON="$LC/compat/compat_posix_string.c $LC/compat/compat_strcasestr.c $LC/comp
 "$PCC" -O2 -D__LIBRETRO__ $("$X/bin/sdl2-config" --cflags) -I$LC/include -I"$FONT_H" \
     "$ROOT/tools/ports/nes/nes.c" $COMMON "$CORE" $("$X/bin/sdl2-config" --libs) -o nes 2>build.log ||
     { grep -B2 -A4 "error\|undefined" build.log | tail -20; exit 1; }
+mkdir -p "$SYSROOT/bin"
 install -m 755 -s nes "$SYSROOT/bin/nes"
 
 # The games (the ROMs their authors released; their sources: README).

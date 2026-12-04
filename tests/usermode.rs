@@ -2247,6 +2247,31 @@ fn wayland_desktop_programs_start() {
 }
 
 #[test_case]
+fn apk_makes_installs_and_removes_a_package() {
+    // apk (apk.sh) on PalladiumOS: a package made and indexed with it, then
+    // installed into a root of its own, listed, and removed again.
+    if palladiumos::mounts::resolve("/usr/bin/apk").is_err() {
+        palladiumos::serial_print!("(skipped: apk.sh not built) ");
+        return;
+    }
+    let _ = filesystem::make_dir("/tmp");
+    let script = "rm -rf /tmp/apk && mkdir -p /tmp/apk/pkg/usr/share/hello /tmp/apk/repo /tmp/apk/root && \
+        echo 'hello from a package' > /tmp/apk/pkg/usr/share/hello/hello.txt && \
+        apk mkpkg -I name:hello -I version:1.0-r0 -I arch:x86_64 -I description:test -F /tmp/apk/pkg \
+            -o /tmp/apk/repo/hello-1.0-r0.apk && \
+        apk mkndx --allow-untrusted -o /tmp/apk/repo/Packages.adb /tmp/apk/repo/hello-1.0-r0.apk && \
+        apk --root /tmp/apk/root --initdb --allow-untrusted --no-cache --repository /tmp/apk/repo/Packages.adb add hello && \
+        cat /tmp/apk/root/usr/share/hello/hello.txt > /tmp/apk/out && \
+        apk --root /tmp/apk/root info >> /tmp/apk/out && \
+        apk --root /tmp/apk/root del hello && \
+        { [ ! -e /tmp/apk/root/usr/share/hello/hello.txt ] && echo removed >> /tmp/apk/out; }";
+    assert_eq!(sh(&alloc::format!("({script}) > /tmp/apk.log 2>&1")), 0, "{}", file("/tmp/apk.log"));
+    let out = file("/tmp/apk/out");
+    assert!(out.starts_with("hello from a package\n") && out.contains("hello") && out.ends_with("removed\n"), "{out}");
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
 fn bash_port_works() {
     if palladiumos::mounts::resolve("/usr/bin/bash").is_err() {
         palladiumos::serial_print!("(skipped: bash not built) ");

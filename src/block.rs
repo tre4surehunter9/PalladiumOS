@@ -481,11 +481,25 @@ pub fn mount_alpine_disk() -> Option<u64> {
     Some(mib)
 }
 
-/// Mount the system disk read-only at /usr, if there is one with files.
+/// Mount the system disk read-only at /usr, if there is one with files
+/// (the test kernels: their tests share it).
 pub fn mount_system_disk() -> bool {
+    mount_usr(false)
+}
+
+/// Mount the system disk at /usr, writable: apk installs packages on it
+/// (and keeps its settings and database there: /etc/apk and /lib/apk are
+/// links to /usr/etc/apk and /usr/lib/apk).
+pub fn mount_system_disk_writable() -> bool {
+    mount_usr(true)
+}
+
+fn mount_usr(writable: bool) -> bool {
     let Some((dev, name)) = system_disk() else { return false };
     let Ok(mut fs) = crate::ext2::Ext2::mount(dev) else { return false };
-    fs.make_read_only();
+    if !writable {
+        fs.make_read_only();
+    }
     let _ = crate::filesystem::make_dir("/usr");
     crate::mounts::mount("/usr", Box::new(fs));
     crate::mounts::set_device("/usr", &name);
@@ -494,6 +508,14 @@ pub fn mount_system_disk() -> bool {
         let (target, link) = (alloc::format!("/usr/bin/{}", prog), alloc::format!("/bin/{}", prog));
         if crate::mounts::resolve(&target).is_ok() && crate::mounts::lstat(&link).is_err() {
             let _ = crate::mounts::symlink(&target, &link);
+        }
+    }
+    if writable {
+        for (link, target) in [("/etc/apk", "/usr/etc/apk"), ("/lib/apk", "/usr/lib/apk")] {
+            if crate::mounts::lstat(link).is_err() {
+                let _ = crate::filesystem::make_dir(&link[..link.rfind('/').unwrap()]);
+                let _ = crate::mounts::symlink(target, link);
+            }
         }
     }
     true

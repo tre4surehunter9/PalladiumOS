@@ -55,6 +55,7 @@ CC="$PCC" CXX="$ROOT/target/musl/bin/palladium-c++ -std=gnu++14 -fpermissive -Wn
     --disable-opengl --disable-alsa-midi --disable-dynamic-x86 \
     >configure.log 2>&1 || { tail -30 configure.log; exit 1; }
 make -j"$(nproc)" >make.log 2>&1 || { grep -B2 -A8 "error" make.log | tail -40; exit 1; }
+mkdir -p "$SYSROOT/bin"
 install -m 755 -s src/dosbox "$SYSROOT/bin/dosbox.bin"
 
 # Its settings: sound at 22050 Hz (the card plays any rate), the games'

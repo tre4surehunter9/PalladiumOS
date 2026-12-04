@@ -55,6 +55,7 @@ for p in icewm icewmbg icewm-session icesh icehelp; do
     if [ -f "stage/usr/bin/$p" ]; then install -m 755 -s "stage/usr/bin/$p" "$SYSROOT/bin/$p"; fi
 done
 rm -rf "$SYSROOT/share/icewm"
+mkdir -p "$SYSROOT/share"
 cp -a stage/usr/share/icewm "$SYSROOT/share/"
 # (Not its sounds or LED clock digits: no sound daemon, a text clock.
 # IceWM.jpg stays: its splash picture at startup.)

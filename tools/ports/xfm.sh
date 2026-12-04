@@ -51,6 +51,7 @@ mkdir -p "$SYSROOT/bin" "$SYSROOT/share/X11/app-defaults"
 for p in xfm xfmtype xfmmailcap; do install -m 755 -s "src/$p" "$SYSROOT/bin/$p"; done
 rm -rf "$SYSROOT/share/xfm" "$SYSROOT/lib/X11/xfm"
 cp -a stage/usr/share/xfm "$SYSROOT/share/"
+mkdir -p "$SYSROOT/lib/X11"
 cp -a stage/usr/lib/X11/xfm "$SYSROOT/lib/X11/"
 install -m 644 stage/usr/lib/X11/app-defaults/Xfm "$SYSROOT/share/X11/app-defaults/Xfm"
 # PalladiumOS's applications window and devices (tools/ports/xfm/), and

@@ -1,6 +1,6 @@
 # Settings for the screen's graphical side (/etc/init.d/display).
 # DISPLAY_MANAGER:
-#   xdm     XDM's login screen: your account and password, then your X
+#   xdm     XDM's login screen (apk add xdm): your account and password, then your X
 #           session (~/.xsession, or IceWM). Lock it with IceWM's Lock
 #           Workstation (slock).
 #   greetd  greetd: a login on the console, then the session you pick
@@ -8,6 +8,6 @@
 #           /etc/greetd/config.toml.
 #   x11     X with IceWM for DISPLAY_USER, no login (startx)
 #   weston  Weston (Wayland) for DISPLAY_USER, no login (startweston)
-DISPLAY_MANAGER="xdm"
+DISPLAY_MANAGER="greetd"
 # The account x11 and weston start the desktop for.
 DISPLAY_USER="user"

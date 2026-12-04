@@ -6,6 +6,8 @@
 #   tools/build-all.sh             build what's missing or out of date
 #   tools/build-all.sh tcc lua     (re)build just these ports
 #   tools/build-all.sh --rebuild   rebuild everything, musl included
+#   tools/build-all.sh --restage   run every port again (their builds kept):
+#                                  each one's list of files, for packages
 #   tools/build-all.sh --run       ...then `cargo run`
 #
 # The order matters: ports on ncurses (xterm), OpenSSL and zlib (links),
@@ -21,8 +23,10 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-ALL_PORTS="lua dash tcc micropython busybox dropbear fonts tinyx x11-clients fvwm95 x11-apps xterm links tcltk vim xfm fastfetch cxx icewm sdl games doom dosbox nes sudo mpg123 vorbis sox mesa weston labwc sfwbar images dbus icons swaybg openrc pam greetd apps bash less nano htop tmux zip micro curl git pylibs python xdm mandoc"
+ALL_PORTS="lua dash tcc micropython busybox dropbear fonts tinyx x11-clients fvwm95 x11-apps xterm links apk tcltk vim xfm fastfetch cxx icewm sdl games doom dosbox nes sudo mpg123 vorbis sox mesa weston labwc sfwbar images dbus icons swaybg openrc pam greetd apps bash less nano htop tmux zip micro curl git pylibs python xdm mandoc"
 STAMPS=target/ports/stamps
+# Each port's files (what it installed): its package (make-packages.sh).
+MANIFESTS=target/ports/manifests
 
 # What each port produces (relative to target/).
 outputs() {
@@ -78,6 +82,7 @@ outputs() {
         xfm) echo "sysroot/bin/xfm sysroot/lib/X11/xfm/Apps.xfm" ;;
         tcltk) echo "sysroot/bin/tclsh sysroot/bin/wish sysroot/lib/tk8.6/demos/widget" ;;
         links) echo "sysroot/bin/links sysroot/share/ssl/cert.pem" ;;
+        apk) echo "sysroot/bin/apk ports/bin-host/apk" ;;
         xterm) echo "sysroot/bin/xterm sysroot/share/terminfo/x/xterm ports/x11/lib/libncursesw.a" ;;
         fvwm95) echo "sysroot/bin/fvwm95 sysroot/bin/xpmroot sysroot/lib/X11/fvwm95/FvwmTaskBar" ;;
     esac
@@ -104,8 +109,9 @@ for arg in "$@"; do
     case $arg in
         --rebuild) REBUILD=1 ;;
         --run) RUN=1 ;;
+        --restage) CHOSEN="$ALL_PORTS" ;;
         -h | --help)
-            sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'
             echo "Ports: $ALL_PORTS"
             exit 0
             ;;
@@ -152,7 +158,16 @@ for port in ${CHOSEN:-$ALL_PORTS}; do
     fi
     echo "==> $port"
     rm -f "$STAMPS/$port"
-    if tools/ports/$port.sh; then
+    # Into a folder of its own (its files: its package, tools/make-packages.sh),
+    # then merged into target/sysroot (/usr) as before.
+    stage="$ROOT/target/ports/stage/$port"
+    rm -rf "$stage" && mkdir -p "$stage" "$MANIFESTS"
+    if SYSROOT="$stage" tools/ports/$port.sh; then
+        (cd "$stage" && find . -mindepth 1 \( -type f -o -type l -o \( -type d -empty \) \) | sed 's|^\./||' | LC_ALL=C sort) \
+            > "$MANIFESTS/$port.list"
+        # (Replacing what's there: BusyBox's links to itself, read-only files.)
+        mkdir -p target/sysroot && cp -a --remove-destination "$stage/." target/sysroot/
+        rm -rf "$stage"
         fingerprint "$port" > "$STAMPS/$port"
         built="$built $port"
     else
@@ -160,6 +175,12 @@ for port in ${CHOSEN:-$ALL_PORTS}; do
         failed="$failed $port"
     fi
 done
+
+# The manual pages' index, over every port's pages (each port's own folder
+# had only its own: mandoc.sh's index is out of date by now).
+if [ -n "$built" ] && [ -x target/sysroot/bin/makewhatis ]; then
+    target/sysroot/bin/makewhatis target/sysroot/share/man 2>/dev/null || true
+fi
 
 echo
 echo "Built:${built:- nothing}"

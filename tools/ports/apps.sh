@@ -102,20 +102,7 @@ if ! done_ libnotify; then
         c906bb084027ea512f94a60fbfc0cc8d4f17e4b4d525bed370d07a6d8714c923
     meson_port libnotify -Dtests=false -Dintrospection=disabled -Dman=false -Dgtk_doc=false -Ddocbook_docs=disabled
 fi
-# ---- fcft 3.3.3 (fonts for fuzzel; foot's newer: the same library
-# version, libfcft.so.4, so foot uses it too). (Its archive's folder is
-# "fcft", as foot's older one's: fetched under its version here.)
-if ! done_ fcft; then
-    tb="$PORTS/src/fcft-3.3.3.tar.gz"
-    [ -f "$tb" ] || { curl -fL --proto '=https' -o "$tb.part" https://codeberg.org/dnkl/fcft/archive/3.3.3.tar.gz && mv "$tb.part" "$tb"; }
-    echo "b0c0f4a599f43723736c8565b8b84337c4195077f07f1bb8bb3252bb13a2306a  $tb" | sha256sum -c -
-    rm -rf "$PORTS/src/fcft-3.3.3" "$PORTS/src/fcft-3.3.3.x" && mkdir "$PORTS/src/fcft-3.3.3.x"
-    tar -xf "$tb" -C "$PORTS/src/fcft-3.3.3.x" && mv "$PORTS/src/fcft-3.3.3.x/fcft" "$PORTS/src/fcft-3.3.3" && rmdir "$PORTS/src/fcft-3.3.3.x"
-    cd "$PORTS/src/fcft-3.3.3"
-    meson_port fcft -Dgrapheme-shaping=enabled -Drun-shaping=disabled -Dsvg-backend=nanosvg -Dexamples=false \
-        -Dtest-text-shaping=false -Ddocs=disabled
-fi
-# ---- fuzzel 1.15.0 (the launcher: tllist from weston.sh's foot).
+# ---- fuzzel 1.15.0 (the launcher: fcft and tllist from weston.sh's foot).
 if ! done_ fuzzel; then
     fetch fuzzel https://codeberg.org/dnkl/fuzzel/archive/1.15.0.tar.gz \
         95b6c022fc1f1c7ab586d47c1594417cc311bf41ea8f5f8b5641478da7b5cf3b
@@ -228,7 +215,7 @@ mkdir -p "$SYSROOT/bin" "$SYSROOT/lib" "$SYSROOT/libexec" "$SYSROOT/share/applic
 for p in mako makoctl notify-send fuzzel grim slurp swaylock swayimg galculator l3afpad pcmanfm libfm-pref-apps lxshortcut; do
     [ -f "$R/usr/bin/$p" ] && install -m 755 -s "$R/usr/bin/$p" "$SYSROOT/bin/$p"
 done
-for lib in liblua libbasu libfcft libnotify libfm libfm-gtk3 libfm-extra libmenu-cache; do
+for lib in liblua libbasu libnotify libfm libfm-gtk3 libfm-extra libmenu-cache; do
     cp -a "$R"/usr/lib/$lib.so* "$SYSROOT/lib/" 2>/dev/null || true
 done
 [ -d "$R/usr/libexec/menu-cache" ] && rm -rf "$SYSROOT/libexec/menu-cache" && cp -a "$R/usr/libexec/menu-cache" "$SYSROOT/libexec/"
@@ -239,7 +226,7 @@ for f in pcmanfm.desktop galculator.desktop l3afpad.desktop swayimg.desktop; do
     [ -f "$R/usr/share/applications/$f" ] && install -m 644 "$R/usr/share/applications/$f" "$SYSROOT/share/applications/"
 done
 # (Their icons, into the hicolor theme.)
-[ -d "$R/usr/share/icons/hicolor" ] && cp -a "$R/usr/share/icons/hicolor/." "$SYSROOT/share/icons/hicolor/"
+[ -d "$R/usr/share/icons/hicolor" ] && mkdir -p "$SYSROOT/share/icons/hicolor" && cp -a "$R/usr/share/icons/hicolor/." "$SYSROOT/share/icons/hicolor/"
 # libfm's settings and the applications menu menu-cache reads ("Open with").
 [ -d "$R/etc/xdg/libfm" ] && rm -rf "$SYSROOT/etc/xdg/libfm" && cp -a "$R/etc/xdg/libfm" "$SYSROOT/etc/xdg/libfm"
 [ -d "$R/etc/xdg/pcmanfm" ] && rm -rf "$SYSROOT/etc/xdg/pcmanfm" && cp -a "$R/etc/xdg/pcmanfm" "$SYSROOT/etc/xdg/pcmanfm"

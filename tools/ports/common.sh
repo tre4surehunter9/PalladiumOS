@@ -61,7 +61,9 @@ fetch_git() {
 
 # The files that go on the system disk, mounted at /usr in PalladiumOS
 # (build.rs makes target/usr.img from it).
-SYSROOT="$ROOT/target/sysroot"
+# (build-all.sh points it at a fresh folder for each port: the files a
+# port installs are its package; it merges them into target/sysroot.)
+SYSROOT="${SYSROOT:-$ROOT/target/sysroot}"
 
 # linux_headers: Linux's userspace headers (linux/, asm/, asm-generic/, mtd/,
 # drm/), which musl doesn't ship: the host's sanitized copy

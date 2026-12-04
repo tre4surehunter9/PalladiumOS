@@ -5,7 +5,7 @@
 ## The X Window System
 ![fvwm95 on PalladiumOS](../screenshots/fvwm95-desktop.png)
 
-PalladiumOS runs an X server natively, no Alpine needed: `Xfbdev` (TinyX, the small "kdrive" X server TinyCore Linux uses) draws on the framebuffer (`/dev/fb0`), takes the keyboard from the console and the mouse from `/dev/psaux`. From the console:
+The X11 desktop is a package (not installed by default: the labwc desktop is): `apk add palladium-x11` installs everything below (see [Packages](packages.md)). PalladiumOS runs an X server natively, no Alpine needed: `Xfbdev` (TinyX, the small "kdrive" X server TinyCore Linux uses) draws on the framebuffer (`/dev/fb0`), takes the keyboard from the console and the mouse from `/dev/psaux`. From the console:
 
 ```sh
 startx              # the X server, IceWM (a taskbar and a menu) and an xterm

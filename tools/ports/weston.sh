@@ -66,7 +66,16 @@ endian = 'little'
 EOF
 
 done_() { [ -f "$W/stamps/$1" ]; }
-stamp() { touch "$W/stamps/$1"; }
+# A component done: what it installed into the tree (the files changed since
+# the last one finished) is weston.sh's, for the system disk. (Later ports
+# install into this tree too: only these files are weston's package.)
+mkdir -p "$W/owned"
+[ -f "$W/owned/.mark" ] || touch "$W/owned/.mark"
+stamp() {
+    touch "$W/stamps/$1"
+    find "$R" -cnewer "$W/owned/.mark" \( -type f -o -type l \) | sed "s|^$R/||" >"$W/owned/$1.list"
+    touch "$W/owned/.mark"
+}
 
 # meson_port NAME [OPTIONS...]: configure, build and install (into $R) the
 # source fetch just unpacked.
@@ -342,18 +351,25 @@ if ! done_ weston; then
 fi
 
 # ---- foot 1.18.1, a fast Wayland terminal (Codeberg's tarballs of the
-# tags), on tllist 1.1.0 (a header) and fcft 3.1.8 (fonts, with FreeType and
-# Fontconfig). Its TERM: xterm-256color (whose terminfo is on the system
-# disk; foot's own needs the build machine's tic).
+# tags), on tllist 1.1.0 (a header) and fcft 3.3.3 (fonts, with FreeType and
+# Fontconfig; apps.sh's fuzzel uses it too). Its TERM: xterm-256color (whose
+# terminfo is on the system disk; foot's own needs the build machine's tic).
 if ! done_ tllist; then
     fetch tllist https://codeberg.org/dnkl/tllist/archive/1.1.0.tar.gz \
         0e7b7094a02550dd80b7243bcffc3671550b0f1d8ba625e4dff52517827d5d23
     meson_port tllist
 fi
-if ! done_ fcft; then
-    fetch fcft https://codeberg.org/dnkl/fcft/archive/3.1.8.tar.gz \
-        7000c018597e5a0a9435d924320e63f1c45654fa83bf3ffe150b174131158dbc
-    meson_port fcft -Dwerror=false -Ddocs=disabled -Dgrapheme-shaping=disabled -Drun-shaping=disabled -Dtest-text-shaping=false
+if ! done_ fcft3; then
+    # (Its archive's folder is "fcft", as older versions': fetched under its
+    # version.)
+    tb="$PORTS/src/fcft-3.3.3.tar.gz"
+    [ -f "$tb" ] || { curl -fL --proto '=https' -o "$tb.part" https://codeberg.org/dnkl/fcft/archive/3.3.3.tar.gz && mv "$tb.part" "$tb"; }
+    echo "b0c0f4a599f43723736c8565b8b84337c4195077f07f1bb8bb3252bb13a2306a  $tb" | sha256sum -c -
+    rm -rf "$PORTS/src/fcft-3.3.3" "$PORTS/src/fcft-3.3.3.x" && mkdir "$PORTS/src/fcft-3.3.3.x"
+    tar -xf "$tb" -C "$PORTS/src/fcft-3.3.3.x" && mv "$PORTS/src/fcft-3.3.3.x/fcft" "$PORTS/src/fcft-3.3.3" && rmdir "$PORTS/src/fcft-3.3.3.x"
+    cd "$PORTS/src/fcft-3.3.3"
+    meson_port fcft3 -Dwerror=false -Ddocs=disabled -Dgrapheme-shaping=disabled -Drun-shaping=disabled \
+        -Dtest-text-shaping=false -Dexamples=false -Dsvg-backend=nanosvg
 fi
 if ! done_ foot; then
     fetch foot https://codeberg.org/dnkl/foot/archive/1.18.1.tar.gz \
@@ -362,19 +378,30 @@ if ! done_ foot; then
         -Ddefault-terminfo=xterm-256color -Dtests=false
 fi
 
-# ---- Onto the system disk: the libraries, programs and data.
+# ---- Onto the system disk: the libraries, programs and data weston.sh's
+# components installed (the tree has later ports' too).
 mkdir -p "$SYSROOT/lib" "$SYSROOT/bin" "$SYSROOT/share" "$SYSROOT/libexec"
-cp -a "$R"/usr/lib/*.so* "$SYSROOT/lib/"
+OWNED="$W/owned/all"
+cat "$W"/owned/*.list | sort -u >"$OWNED"
+mine() { grep -qxF "$1" "$OWNED"; }
+for f in "$R"/usr/lib/*.so*; do
+    mine "usr/lib/$(basename "$f")" && cp -a "$f" "$SYSROOT/lib/"
+done
 for d in weston libweston-14 libinput udev xorg; do
     [ -d "$R/usr/lib/$d" ] && rm -rf "$SYSROOT/lib/$d" && cp -a "$R/usr/lib/$d" "$SYSROOT/lib/"
 done
 for f in "$R"/usr/bin/*; do
     case $(basename "$f") in
         wayland-scanner | *-config) ;;
-        *) cp -a "$f" "$SYSROOT/bin/" ;;
+        *) mine "usr/bin/$(basename "$f")" && cp -a "$f" "$SYSROOT/bin/" ;;
     esac
 done
-[ -d "$R/usr/libexec" ] && cp -a "$R"/usr/libexec/. "$SYSROOT/libexec/"
+if [ -d "$R/usr/libexec" ]; then
+    (cd "$R" && find usr/libexec \( -type f -o -type l \)) | while read -r f; do
+        mine "$f" || continue
+        mkdir -p "$(dirname "$SYSROOT/${f#usr/}")" && cp -a "$R/$f" "$SYSROOT/${f#usr/}"
+    done
+fi
 # Fontconfig's configuration (/etc/fonts in PalladiumOS: the system disk
 # has it as /usr/etc/fonts; see filesystem.rs).
 # Its conf.d links are relative, made for /etc/fonts/conf.d: the files are

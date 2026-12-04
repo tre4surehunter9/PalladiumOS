@@ -14,7 +14,7 @@ supervisor=supervise-daemon
 respawn_delay=3
 respawn_max=0
 
-case "${DISPLAY_MANAGER:-xdm}" in
+case "${DISPLAY_MANAGER:-greetd}" in
 	xdm)
 		command="/usr/bin/xdm"
 		command_args="-nodaemon"
@@ -40,10 +40,10 @@ depend() {
 }
 
 start_pre() {
-	case "${DISPLAY_MANAGER:-xdm}" in
+	case "${DISPLAY_MANAGER:-greetd}" in
 		xdm)
 			if [ ! -x /usr/bin/xdm ]; then
-				eerror "XDM isn't installed (tools/ports/xdm.sh)"
+				eerror "XDM isn't installed: apk add xdm (or palladium-x11, the X11 desktop)"
 				return 1
 			fi
 			checkpath -d -m 0755 /var/lib

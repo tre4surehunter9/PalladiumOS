@@ -298,8 +298,8 @@ fn mount_filesystems() {
     boot_ok!("Mounted /proc (processes and system information)");
     block::mount_sys();
     boot_ok!("Mounted /sys (the CPU cores, in memory)");
-    if block::mount_system_disk() {
-        boot_ok!("Mounted the system disk at /usr (read-only: C headers and libraries)");
+    if block::mount_system_disk_writable() {
+        boot_ok!("Mounted the system disk at /usr (its packages: apk)");
     } else {
         boot_warn!("No system disk: /usr is empty (tcc has no headers or libraries)");
     }

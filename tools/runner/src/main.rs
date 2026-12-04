@@ -17,7 +17,8 @@
 //! edk2-ovmf; or point OVMF at the file): a UEFI disk image (GPT, an EFI
 //! system partition), at 1280x720. --bios (or PALLADIUM_BIOS=1) boots with
 //! BIOS instead (the bootloader's BIOS stage goes up to 1280x720). Test
-//! kernels boot with BIOS unless --uefi / PALLADIUM_UEFI=1.
+//! kernels boot with BIOS unless --uefi / PALLADIUM_UEFI=1. PALLADIUM_USR=PATH:
+//! another system disk in target/usr.img's place (target/packages/usr.img).
 //!
 //! Test kernels (cargo names them NAME-HASH) run without a
 //! window, with serial output on the terminal and a time limit; they report
@@ -494,6 +495,19 @@ fn kvm_args(args: &[&str]) -> Vec<&'static str> {
     out
 }
 
+/// RUN_ARGS, with PALLADIUM_USR's system disk in target/usr.img's place
+/// (a release's, or make-packages.py's target/packages/usr.img).
+fn run_args() -> Vec<String> {
+    let usr = std::env::var("PALLADIUM_USR").ok().filter(|u| !u.is_empty());
+    RUN_ARGS
+        .iter()
+        .map(|a| match &usr {
+            Some(u) if a.contains("file=target/usr.img") => a.replace("target/usr.img", u),
+            _ => a.to_string(),
+        })
+        .collect()
+}
+
 fn run(kernel: &Path, extra: &[String], uefi: bool) {
     let test = is_test_kernel(kernel);
     let image = PathBuf::from(format!("{}{}.img", kernel.display(), if uefi { ".uefi" } else { "" }));
@@ -507,7 +521,7 @@ fn run(kernel: &Path, extra: &[String], uefi: bool) {
         .arg("-drive")
         .arg(format!("format=raw,file={}", image.canonicalize().unwrap_or(image.clone()).display()))
         .arg("-no-reboot")
-        .args(if test { TEST_ARGS } else { RUN_ARGS })
+        .args(if test { TEST_ARGS.iter().map(|a| a.to_string()).collect() } else { run_args() })
         .args(if test { Vec::new() } else { display_args(&extra) })
         .args(share_args(kernel, test))
         .args(test_extra_args(kernel, test))
