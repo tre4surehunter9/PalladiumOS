@@ -203,6 +203,17 @@ impl UnixSocket {
         self as *const UnixSocket as u64
     }
 
+    /// Every key its activity is woken with: its own, and a stream's pipes
+    /// (data and room come through them). Edge-triggered epoll counts them.
+    pub fn wake_keys(&self) -> Vec<u64> {
+        let mut keys = alloc::vec![self.wait_key()];
+        if let State::Stream { rx, tx, .. } = &*self.state.lock() {
+            keys.extend(rx.as_ref().map(|r| r.pipe().key()));
+            keys.extend(tx.as_ref().map(|w| w.pipe().key()));
+        }
+        keys
+    }
+
     fn nonblocking_for(&self, flags: u64) -> bool {
         self.nonblocking.load(Ordering::Relaxed) || flags & MSG_DONTWAIT != 0
     }

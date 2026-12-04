@@ -3417,6 +3417,9 @@ pub struct ProcInfo {
     pub env: Vec<String>,
     /// Its memory: the mmap'd ranges (start, end, protection, shared) and
     /// the heap's end (/proc/PID/maps).
+    /// The system call it's waiting in (number, six arguments, user stack
+    /// and instruction pointers), if it is (/proc/PID/syscall).
+    pub syscall: Option<[u64; 9]>,
     pub maps: Vec<(u64, u64, u64, bool)>,
     pub brk: u64,
     pub exe: String,
@@ -3476,7 +3479,18 @@ pub fn snapshot(only: Option<u64>) -> Vec<ProcInfo> {
                 let mm = p.mm.lock();
                 (mm.brk, mm.maps.iter().map(|m| (m.start, m.end, m.prot, m.is_shared())).collect())
             };
+            // Waiting in a system call: its saved registers are at the top
+            // of its kernel stack (rax still the call's number).
+            let syscall = match (&p.kernel_stack, p.state) {
+                (Some(stack), State::Blocked(_) | State::Sleeping) if p.pid != cur => {
+                    let top = (stack.as_ptr() as u64 + stack.len() as u64) & !0xf;
+                    let f = unsafe { &*((top - core::mem::size_of::<SyscallFrame>() as u64) as *const SyscallFrame) };
+                    usermode::from_user(f.cs).then(|| [f.rax, f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9, f.rsp, f.rip])
+                }
+                _ => None,
+            };
             ProcInfo {
+                syscall,
                 pid: p.pid,
                 tgid: p.tgid,
                 ppid: p.ppid,

@@ -3202,20 +3202,24 @@ const EPOLL_EVENTS: u32 = 0x3F;
 const EPOLLONESHOT: u32 = 1 << 30;
 const EPOLLET: u32 = 1 << 31;
 
-/// The key a file's object is woken with when something happens to it
-/// (data, room, a peer leaving): for edge-triggered epoll. None: its
-/// readiness is taken as it is (level-triggered).
-fn wake_key_of(fd: i32) -> Option<u64> {
+/// How many times a file's object has been woken (data, room, a peer
+/// leaving): for edge-triggered epoll, which reports it again only when
+/// this changes. None: its readiness is taken as it is (level-triggered).
+fn wake_count_of(fd: i32) -> Option<u64> {
     let h = get(fd as u64).ok()?;
     let desc = h.lock();
+    let count = crate::process::wake_count;
     Some(match &desc.kind {
-        Kind::PipeRead(r) => r.pipe().key(),
-        Kind::PipeWrite(w) => w.pipe().key(),
-        Kind::Socket(AnySock::Unix(s)) => s.wait_key(),
-        Kind::Socket(AnySock::Inet(_)) => crate::net::WAIT_KEY,
-        Kind::EventFd(e) => eventfd_key(e),
-        Kind::Pty { end, .. } => end.pty.key(),
-        Kind::Console => crate::process::CONSOLE_KEY,
+        Kind::PipeRead(r) => count(r.pipe().key()),
+        Kind::PipeWrite(w) => count(w.pipe().key()),
+        // (A Unix stream's data and room come through its pipes, which
+        // wake their own keys: counting only the socket's lost Xwayland's
+        // messages, which froze labwc.)
+        Kind::Socket(AnySock::Unix(s)) => s.wake_keys().into_iter().map(count).fold(0u64, u64::wrapping_add),
+        Kind::Socket(AnySock::Inet(_)) => count(crate::net::WAIT_KEY),
+        Kind::EventFd(e) => count(eventfd_key(e)),
+        Kind::Pty { end, .. } => count(end.pty.key()),
+        Kind::Console => count(crate::process::CONSOLE_KEY),
         _ => return None,
     })
 }
@@ -3330,7 +3334,7 @@ pub fn sys_epoll_wait(epfd: u64, out: u64, max: u64, deadline: Option<u64>) -> i
                     // something happen since.
                     e.last &= revents;
                     if revents != 0 {
-                        match wake_key_of(e.fd).map(crate::process::wake_count) {
+                        match wake_count_of(e.fd) {
                             Some(count) if revents & !e.last == 0 && count == e.seen => revents = 0,
                             Some(count) => {
                                 e.seen = count;

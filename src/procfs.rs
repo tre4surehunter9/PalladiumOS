@@ -43,7 +43,7 @@ const SYSTEM: &[(&str, Ino)] =
 // Files in /proc/PID: (name, number).
 const P_DIR: u64 = 0;
 const P_FILES: &[(&str, u64)] =
-    &[("cmdline", 1), ("comm", 10), ("cwd", 2), ("environ", 9), ("exe", 3), ("fd", 4), ("maps", 11), ("stat", 5), ("statm", 7), ("status", 6), ("task", 8)];
+    &[("cmdline", 1), ("comm", 10), ("cwd", 2), ("environ", 9), ("exe", 3), ("fd", 4), ("maps", 11), ("stat", 5), ("statm", 7), ("status", 6), ("syscall", 12), ("task", 8)];
 const P_FD_DIR: u64 = 4;
 /// /proc/PID/task: the process's threads, each entry the same as /proc/TID
 /// (htop reads processes through it).
@@ -91,6 +91,12 @@ impl ProcFs {
                 // comm: its name (what htop and ps show for threads too).
                 10 => format!("{}\n", p.name),
                 11 => maps(&p),
+                // syscall: the call it's waiting in, as Linux shows it
+                // (number, six arguments, stack and instruction pointers).
+                12 => match p.syscall {
+                    Some(r) => format!("{} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x}\n", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]),
+                    None => String::from("running\n"),
+                },
                 5 => stat_line(&p),
                 6 => status(&p),
                 // statm: size, resident, shared, text, lib, data, dt (pages)
@@ -400,6 +406,7 @@ impl FileSystem for ProcFs {
                 2 | 3 => (FileType::Symlink, 0o777),
                 9 => (FileType::File, 0o400), // (environ: its owner's only, as on Linux)
                 11 => (FileType::File, 0o444),
+                12 => (FileType::File, 0o400),
                 f if f >= P_FD_BASE => {
                     if !p.fds.iter().any(|(n, _)| *n as u64 == f - P_FD_BASE) {
                         return Err(ENOENT);
