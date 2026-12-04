@@ -15,8 +15,14 @@ XDG_CONFIG_DIRS="/etc/xdg:/usr/etc/xdg"
 # (wlroots' own idea of where Xwayland is: the build machine's path.)
 WLR_XWAYLAND=/usr/bin/Xwayland
 export XDG_CONFIG_DIRS WLR_XWAYLAND
+# A D-Bus session bus for the desktop's programs (dbus.sh), unless there
+# is one: started with labwc, gone when it ends.
+bus=""
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && command -v dbus-run-session >/dev/null; then
+    bus="dbus-run-session --"
+fi
 if [ "$(id -u)" = 0 ]; then
-    exec labwc "$@"
+    exec $bus labwc "$@"
 else
-    exec seatd-launch -- labwc "$@"
+    exec seatd-launch -- $bus labwc "$@"
 fi

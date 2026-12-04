@@ -20,6 +20,7 @@ What each runlevel starts, and what you can add (`rc-update add NAME default`; `
 | `dropbear` | the SSH server, its host keys made the first time (see [SSH](networking.md#ssh)) | add it |
 | `crond` | scheduled jobs (BusyBox's `crond`): `crontab -e` | add it |
 | `ntpd` | the clock set and kept right from the network (BusyBox's `ntpd`, `pool.ntp.org`) | add it |
+| `dbus` | D-Bus's system bus (`/run/dbus/system_bus_socket`, as the `messagebus` account): see below | add it |
 | `display` | the graphical login (XDM or greetd), or a desktop for one account without one: see below | add it |
 
 `/var/run` and `/var/lock` are links to `/run` (in memory) once `openrc-setup` has run, as on Linux. Running `openrc-setup` again after an update brings the services' scripts up to date (your `/etc/conf.d` settings stay).
@@ -28,6 +29,9 @@ What each runlevel starts, and what you can add (`rc-update add NAME default`; `
 `rc-update add display default` (then reboot, or `rc-service display start`): [XDM](https://gitlab.freedesktop.org/xorg/app/xdm) 1.1.17, the X display manager, puts a login screen on the X server: your account and password, then **your X session as you** (your `~/.xsession` if it's executable, e.g. `exec fvwm95`; IceWM with an xterm otherwise; F1 instead of Enter: just an xterm). Logging out (IceWM's Logout) brings the login screen back, on a fresh X server; Ctrl+R restarts it. Each session's X server takes only that session's programs (an `-auth` cookie in `~/.Xauthority`). Its log: `/var/log/xdm.log`; the session's messages: `~/.xsession-errors`. Accounts without a password log in with an empty one, as at the console (until `passwd` sets one).
 
 **Locking the screen**: `slock` (suckless.org's, 1.7), or IceWM's Lock Workstation (Ctrl+Alt+Del, or the Logout menu): the screen goes black, typing turns it blue, a wrong password red, yours back to the desktop. It needs your account to have a password (`passwd`): without one it says so instead of locking (nothing could unlock it).
+
+### D-Bus
+[D-Bus](https://www.freedesktop.org/wiki/Software/dbus/) 1.16 (`tools/ports/dbus.sh`) is the message bus programs talk to each other through (GTK programs, notification daemons, file managers). There are two: a **session bus** for a desktop's programs, which `startlabwc` starts with labwc (`dbus-run-session`) and which goes away when it ends; and the **system bus**, for system services, which OpenRC's `dbus` service starts (`rc-update add dbus default`). Try `dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames` in a terminal under labwc. PalladiumOS makes the machine ID D-Bus needs (`/etc/machine-id`) at the first boot.
 
 ### greetd: X and Wayland sessions
 `DISPLAY_MANAGER="greetd"` in `/etc/conf.d/display` uses [greetd](https://sr.ht/~kennylevinsen/greetd/) 0.10 with the [tuigreet](https://github.com/apognu/tuigreet) greeter instead of XDM: a login screen on the console, where **F3** picks the session. The X sessions are IceWM and fvwm95 (`/usr/share/xsessions`); the Wayland sessions are labwc and Weston (`/usr/share/wayland-sessions`); without a session, you get a shell. It remembers each account's last session. greetd runs the greeter as the `greeter` account, checks the password through PAM, then starts the session as you; the session's end brings the login screen back. Its settings: `/etc/greetd/config.toml`.

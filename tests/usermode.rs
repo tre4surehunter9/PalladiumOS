@@ -2162,6 +2162,63 @@ fn the_hosts_shared_folder_is_at_host() {
 }
 
 #[test_case]
+fn svg_and_image_loaders() {
+    // librsvg (images.sh): an SVG drawn to a PNG of the size asked for;
+    // gdk-pixbuf finds its SVG and WebP loaders (and has JPEG built in).
+    if palladiumos::mounts::resolve("/usr/bin/rsvg-convert").is_err() {
+        palladiumos::serial_print!("(skipped: images.sh not built) ");
+        return;
+    }
+    let _ = filesystem::make_dir("/tmp");
+    filesystem::write_file(
+        "/tmp/t.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><circle cx=\"5\" cy=\"5\" r=\"4\" fill=\"#1d2a38\"/></svg>\n",
+    )
+    .unwrap();
+    assert_eq!(sh("rsvg-convert -w 48 -h 32 /tmp/t.svg -o /tmp/t.png 2> /tmp/rsvg.err"), 0, "{}", file("/tmp/rsvg.err"));
+    let png = filesystem::read_bytes("/tmp/t.png").unwrap();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 48, "width");
+    assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 32, "height");
+    assert_eq!(sh("gdk-pixbuf-query-loaders > /tmp/loaders 2>&1"), 0);
+    let loaders = file("/tmp/loaders");
+    assert!(loaders.contains("\"svg\" 6 ") && loaders.contains("\"webp\" 5 "), "{}", loaders);
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
+fn dbus_buses_answer() {
+    // D-Bus (dbus.sh): a session bus (dbus-run-session), and the system
+    // bus as the messagebus account, each answering a call.
+    if palladiumos::mounts::resolve("/usr/bin/dbus-daemon").is_err() {
+        palladiumos::serial_print!("(skipped: dbus.sh not built) ");
+        return;
+    }
+    setup_users();
+    let _ = filesystem::make_dir("/tmp");
+    let call = "--print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames";
+    assert_eq!(sh(&alloc::format!("dbus-run-session -- dbus-send --session {call} > /tmp/dbus1 2>&1")), 0, "{}", file("/tmp/dbus1"));
+    assert!(file("/tmp/dbus1").contains("string \"org.freedesktop.DBus\""), "{}", file("/tmp/dbus1"));
+    let _ = filesystem::make_dir("/run");
+    let _ = filesystem::make_dir("/run/dbus");
+    let _ = filesystem::chown("/run/dbus", 103, 103);
+    assert_eq!(sh("dbus-daemon --system --fork --print-pid > /tmp/dbuspid 2>&1"), 0, "{}", file("/tmp/dbuspid"));
+    assert_eq!(sh(&alloc::format!("dbus-send --system {call} > /tmp/dbus2 2>&1")), 0, "{}", file("/tmp/dbus2"));
+    assert!(file("/tmp/dbus2").contains("string \"org.freedesktop.DBus\""), "{}", file("/tmp/dbus2"));
+    // (It runs as messagebus.)
+    let pid = alloc::string::String::from(file("/tmp/dbuspid").trim());
+    assert_eq!(sh(&alloc::format!("grep -q '^Uid:.*103' /proc/{pid}/status && kill {pid}")), 0);
+    for _ in 0..50 {
+        if only_kernel_left() {
+            break;
+        }
+        assert_eq!(sh("busybox sleep 0.1"), 0);
+    }
+    assert_eq!(sh("true"), 0);
+    assert!(only_kernel_left(), "{:?}", process::list());
+}
+
+#[test_case]
 fn bash_port_works() {
     if palladiumos::mounts::resolve("/usr/bin/bash").is_err() {
         palladiumos::serial_print!("(skipped: bash not built) ");

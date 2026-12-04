@@ -53,7 +53,8 @@ What the kernel provides for it:
 * **labwc's menu**: right-click the desktop, or **Super+Space**. **Super+Enter** opens a terminal (foot), **Alt+Tab** switches windows, **Super+Shift+E** (or the menu's Exit) ends the session.
 * **Windows** have title bars with the program's icon (click it for the window menu), minimize, maximize and close. X programs run in it too, through Xwayland, which starts when the first one connects.
 * **The wallpaper**: PalladiumOS's, shown by swaybg (`/usr/share/backgrounds/palladiumos.png`, drawn from `logo/palladium-wallpaper.svg`).
-* **Icons**: the [Papirus](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) theme, as PNG at 16, 24 and 48 pixels (`/usr/share/icons/Papirus`). Papirus is drawn as SVG; `icons.sh` turns it into PNG on the build machine, so neither GTK nor labwc needs an SVG library.
+* **Icons**: the [Papirus](https://github.com/PapirusDevelopmentTeam/papirus-icon-theme) theme (`/usr/share/icons/Papirus`): its icons as PNG at 16, 24 and 48 pixels (turned from SVG on the build machine: quick to draw), its symbolic icons (the one-color ones GTK draws its buttons and menus with) as SVG.
+* **Pictures**: GTK programs, sfwbar and swaybg read PNG, JPEG, GIF, WebP and SVG (gdk-pixbuf, with librsvg for SVG: `swaybg -i picture.jpg -m fill`); labwc reads SVG themes and icons. `rsvg-convert` turns SVG into PNG or PDF.
 
 Settings: labwc's are in `/usr/etc/xdg/labwc` (`rc.xml`, `menu.xml`, `autostart`), and yours in `~/.config/labwc` win. GTK's are in `/usr/etc/xdg/gtk-3.0/settings.ini` (the icon theme, the font). As root, labwc opens the screen and the input devices itself; as anyone else, `startlabwc` starts it through `seatd-launch`, as `startweston` does. It draws in software (pixman). Known gap: X programs' windows get no taskbar button yet (Wayland programs' do).
 

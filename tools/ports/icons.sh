@@ -42,13 +42,17 @@ for n in $SIZES; do
         done
     done
 done
+# The symbolic icons (one-color ones GTK draws its own buttons and menus
+# with, in the text's color): SVG only, as they are (images.sh's librsvg
+# loader draws them at any size).
+cp -a "$SRC/symbolic" "$OUT/symbolic"
 # (Other names for icons of kinds left out lead nowhere: gone.)
 find "$OUT" -xtype l -delete
 # Its index, listing just these folders (and hicolor, to fall back on).
 {
     echo "[Icon Theme]"
     echo "Name=Papirus"
-    echo "Comment=Papirus icon theme (PNG, for PalladiumOS)"
+    echo "Comment=Papirus icon theme (PNG, its symbolic icons SVG; for PalladiumOS)"
     echo "Inherits=hicolor"
     printf "Directories="
     first=1
@@ -58,6 +62,7 @@ find "$OUT" -xtype l -delete
         printf "%s" "${n}x${n}/$k"
         first=0
     done; done
+    for d in "$OUT"/symbolic/*/; do printf ",symbolic/%s" "$(basename "$d")"; done
     echo
     for n in $SIZES; do for k in $KINDS; do
         [ -d "$OUT/${n}x${n}/$k" ] || continue
@@ -68,6 +73,10 @@ find "$OUT" -xtype l -delete
         printf '\n[%s]\nContext=%s\nSize=%s\nType=Fixed\n' \
             "${n}x${n}/$k" "$ctx" "$n"
     done; done
+    # (The symbolic folders' sections: Papirus's own.)
+    for d in "$OUT"/symbolic/*/; do
+        sed -n "/^\[symbolic\/$(basename "$d")\]/,/^\$/p" "$SRC/index.theme"
+    done
 } >"$OUT/index.theme"
 cp LICENSE "$OUT/LICENSE"
 # GTK's icon cache (the format is the same everywhere): it finds icons

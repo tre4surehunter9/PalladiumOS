@@ -327,6 +327,18 @@ fn add_system_accounts() {
     add("/etc/passwd", "greeter", "greeter:x:102:102:greetd's greeter:/var/lib/greetd:/bin/sh");
     add("/etc/shadow", "greeter", "greeter:!::0:99999:7:::");
     add("/etc/group", "greeter", "greeter:x:102:");
+    // messagebus: the account D-Bus's system bus runs as (dbus.sh).
+    add("/etc/passwd", "messagebus", "messagebus:x:103:103:D-Bus:/nonexistent:/bin/false");
+    add("/etc/shadow", "messagebus", "messagebus:!::0:99999:7:::");
+    add("/etc/group", "messagebus", "messagebus:x:103:");
+    // This machine's ID (D-Bus and others read it): 32 random hex digits,
+    // made once, as systemd does on Linux.
+    if read_file("/etc/machine-id").map_or(true, |s| s.trim().len() != 32) {
+        let mut b = [0u8; 16];
+        crate::random::fill(&mut b);
+        let id: String = b.iter().map(|x| alloc::format!("{:02x}", x)).collect();
+        let _ = write_file("/etc/machine-id", &alloc::format!("{id}\n"));
+    }
 }
 
 /// Set the owner of a file (kernel helper; no permission checks).

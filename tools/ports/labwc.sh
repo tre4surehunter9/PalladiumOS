@@ -129,12 +129,15 @@ if ! done_ libsfdo; then
         9d74a9bff1f872e38ab662d8e2b5f6ecd404d7f82f84e9c324013f856688fa2d
     meson_port libsfdo -Dexamples=false -Dtests=false
 fi
-# ---- labwc 0.20.3: with icons (PNG: icons.sh's Papirus; no SVG library).
-# (Its stamp is labwc-icons: one built without icons is built again.)
-if ! done_ labwc-icons; then
+# ---- labwc 0.20.3: with icons (icons.sh's Papirus), and SVG once
+# images.sh has built librsvg (it runs this again then). (Its stamp names
+# what it has: a build without it is done again.)
+SVG=disabled
+[ -f "$R/usr/lib/pkgconfig/librsvg-2.0.pc" ] && SVG=enabled
+if ! done_ "labwc-icons-svg-$SVG"; then
     fetch labwc-0.20.3 https://github.com/labwc/labwc/archive/0.20.3/labwc-0.20.3.tar.gz \
         1e70a5b74f149c5b47da76063dbdf967c44b2d7b6e94d3fdf65f70fc252f65c9
-    meson_port labwc -Dxwayland=enabled -Dsvg=disabled -Dicon=enabled -Dnls=disabled -Dman-pages=disabled \
+    meson_port "labwc-icons-svg-$SVG" -Dxwayland=enabled -Dsvg=$SVG -Dicon=enabled -Dnls=disabled -Dman-pages=disabled \
         -Dlabnag=disabled -Dsystemd-session=disabled -Dtest=disabled
 fi
 

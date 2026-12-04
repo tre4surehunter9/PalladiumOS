@@ -1,0 +1,27 @@
+#!/usr/sbin/openrc-run
+# Copyright (c) 2026 tre4surehunter9
+# D-Bus's system bus (dbus.sh): system services and programs talk through
+# it, at /run/dbus/system_bus_socket, as the messagebus account.
+#   rc-update add dbus default
+
+description="D-Bus system message bus"
+command="/usr/bin/dbus-daemon"
+command_args="--system --nofork --nopidfile --nosyslog"
+supervisor=supervise-daemon
+
+depend() {
+	need localmount
+	after bootmisc
+	use logger
+}
+
+start_pre() {
+	if [ ! -x /usr/bin/dbus-daemon ]; then
+		eerror "D-Bus isn't installed (tools/ports/dbus.sh)"
+		return 1
+	fi
+	checkpath -d -m 0755 -o messagebus:messagebus /run/dbus
+	# (Its copy of the machine's ID, where older programs look.)
+	mkdir -p /var/lib/dbus
+	[ -e /var/lib/dbus/machine-id ] || ln -s /etc/machine-id /var/lib/dbus/machine-id
+}
