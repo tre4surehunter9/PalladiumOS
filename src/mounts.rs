@@ -160,8 +160,14 @@ fn update_list(mounts: &[Mount]) {
         mounts.iter().filter(|m| m.path.starts_with('/')).map(|m| (m.path.clone(), m.fs.name())).collect();
 }
 
+/// Mounts modules made (their init: virtio_9p's /host): path, module.
+static MOUNTED_BY: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
 /// Mount `fs` at `path` (an absolute, normalized path).
 pub fn mount(path: &str, fs: Box<dyn FileSystem>) {
+    if let Some(module) = crate::module::loading() {
+        MOUNTED_BY.lock().push((path.to_string(), module));
+    }
     swap(path, fs);
 }
 
@@ -193,6 +199,7 @@ pub fn unmount(path: &str) -> FsResult<Box<dyn FileSystem>> {
     let old = core::mem::replace(&mut m.fs, Box::new(crate::fdfs::Fdfs::new()));
     update_list(&mounts);
     DEVICES.lock().retain(|(p, _)| p != path); // (its disk is free again)
+    MOUNTED_BY.lock().retain(|(p, _)| p != path);
     Ok(old)
 }
 
@@ -567,14 +574,17 @@ pub fn filesystem_types() -> Vec<String> {
     FS_TYPES.lock().iter().map(|t| t.name.clone()).collect()
 }
 
-/// How many mounts use filesystems module `module` registered.
+/// How many mounts use filesystems module `module` registered, or that it
+/// made (and are still mounted).
 pub fn module_users(module: &str) -> usize {
     let names: Vec<String> =
         FS_TYPES.lock().iter().filter(|t| t.module.as_deref() == Some(module)).map(|t| t.name.clone()).collect();
-    MOUNT_LIST.lock().iter().filter(|(_, n)| names.iter().any(|x| x == n)).count()
+    let made: Vec<String> = MOUNTED_BY.lock().iter().filter(|(_, m)| m == module).map(|(p, _)| p.clone()).collect();
+    MOUNT_LIST.lock().iter().filter(|(p, n)| names.iter().any(|x| x == n) || made.iter().any(|x| x == p)).count()
 }
 
 /// Forget whatever module `module` registered (it's being unloaded).
 pub fn forget_module(module: &str) {
     FS_TYPES.lock().retain(|t| t.module.as_deref() != Some(module));
+    MOUNTED_BY.lock().retain(|(_, m)| m != module);
 }

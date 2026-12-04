@@ -120,6 +120,9 @@ exports![
     // filesystems
     crate::mounts::register_filesystem,
     crate::mounts::unregister_filesystem,
+    crate::mounts::mount,
+    crate::mounts::set_device,
+    crate::filesystem::make_dir,
     // memory
     palladium_rust_alloc_zeroed,
     crate::memory::phys_ptr,
@@ -147,6 +150,7 @@ exports![
     crate::virtio::Device::queue,
     crate::virtio::Device::start,
     crate::virtio::Device::reset,
+    crate::virtio::Device::config8,
     crate::virtio::Device::config32,
     crate::virtio::Queue::size,
     crate::virtio::Queue::submit,

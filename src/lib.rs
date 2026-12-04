@@ -160,7 +160,6 @@ pub use x86_64;
 pub mod initramfs;
 pub mod virtio_input;
 pub mod virtio_console;
-pub mod virtio_9p;
 pub mod strace;
 pub mod interrupts;
 pub mod gdt;

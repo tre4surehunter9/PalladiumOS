@@ -3,7 +3,17 @@
 [Back to the README](../README.md)
 
 ## Kernel Modules
-PalladiumOS can add code to the running kernel and take it away again, as Linux does with loadable modules. The modules so far: the XFS filesystem (`xfs.ko`) and the virtio random number device's driver (`virtio_rng.ko`).
+PalladiumOS can add code to the running kernel and take it away again, as Linux does with loadable modules. The modules so far:
+
+| Module | What it is | Loaded |
+|---|---|---|
+| `xfs` | the XFS filesystem (read-only) | when an XFS disk is mounted |
+| `virtio_rng` | virtio random number device: the host's randomness for `/dev/random` | at boot, for the device |
+| `snd_ac97` | AC'97 sound card (Intel ICH audio) | at boot, for the card |
+| `snd_virtio` | virtio sound card | at boot, for the card |
+| `virtio_9p` | the host's shared folder (virtio-9p), mounted at `/host` | at boot, for the device |
+
+A module can't be unloaded while it's in use: a disk mounted with its filesystem, a mount it made (`umount /host` before `rmmod virtio_9p`), its sound card open.
 
 ```sh
 lsmod                    # what's loaded (/proc/modules)

@@ -46,7 +46,6 @@ fn main(boot_info: &'static mut BootInfo) -> ! {
     // kernel virtio-vga): X and /dev/fb0 are tested on it.
     let _ = palladiumos::virtio_gpu::init();
     let _ = palladiumos::virtio_input::init();
-    let _ = palladiumos::block::mount_host();
     let _ = palladiumos::initramfs::from_boot_info(boot_info);
     palladiumos::net::init(); // loopback, and eth0 if QEMU has a card
     palladiumos::programs::install();
@@ -2146,6 +2145,19 @@ fn the_hosts_shared_folder_is_at_host() {
     filesystem::write_bytes("/host/big.bin", &big).unwrap();
     assert_eq!(filesystem::read_bytes("/host/big.bin").unwrap(), big);
     assert_eq!(sh("rm /host/big.bin"), 0);
+    // Its driver is a module (virtio_9p), loaded at boot, which mounted
+    // /host: not unloaded while that's mounted; unmounted and unloaded
+    // without keeping memory; loaded again, it mounts /host again.
+    assert_eq!(sh("cat /proc/modules > /tmp/9pmod"), 0);
+    assert!(file("/tmp/9pmod").contains("virtio_9p "), "{}", file("/tmp/9pmod"));
+    assert_eq!(sh("busybox rmmod virtio_9p 2> /tmp/9prm; cat /proc/modules > /tmp/9pmod"), 0);
+    assert!(file("/tmp/9pmod").contains("virtio_9p ") && file("/tmp/9prm").contains("busy"), "{} / {}", file("/tmp/9pmod"), file("/tmp/9prm"));
+    let before = frames_in_use();
+    for _ in 0..3 {
+        assert_eq!(sh("busybox umount /host && busybox rmmod virtio_9p && busybox modprobe virtio_9p"), 0);
+        assert_eq!(file("/host/hello.txt"), "shared by the host\n");
+    }
+    assert!(frames_in_use() <= before + 4, "umount/rmmod/modprobe kept {} pages", frames_in_use().saturating_sub(before));
     assert!(only_kernel_left(), "{:?}", process::list());
 }
 

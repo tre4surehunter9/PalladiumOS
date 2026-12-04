@@ -17,12 +17,17 @@
 //! Here: every inode looked up keeps a walk fid (ino -> fid); an open file
 //! has one opened fid too, shared by its opens and let go at the last close.
 
+#![no_std]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::mounts::{FileSystem, FileType, FsResult, FsStats, Ino, Meta};
-use crate::virtio::{self, Device, Queue};
+use palladiumos::mounts::{FileSystem, FileType, FsResult, FsStats, Ino, Meta};
+use palladiumos::virtio::{self, Device, Queue};
 
 const MSIZE: usize = 64 * 1024;
 const NOFID: u32 = 0xffff_ffff;
@@ -140,13 +145,30 @@ impl<'a> Reply<'a> {
 
 /// The transport: the device and its request buffers.
 struct Transport {
-    _dev: Device,
+    dev: Device,
     queue: Queue,
     req: (u64, *mut u8),
     resp: (u64, *mut u8),
 }
 
 unsafe impl Send for Transport {}
+
+impl Drop for Transport {
+    /// Unmounted: the device stopped, its queue's pages and the message
+    /// buffers given back.
+    fn drop(&mut self) {
+        self.dev.reset();
+        unsafe { self.queue.free_pages() };
+        if let Some(frames) = palladiumos::memory::FRAME_ALLOCATOR.lock().as_mut() {
+            use palladiumos::x86_64::{PhysAddr, structures::paging::PhysFrame};
+            for base in [self.req.0, self.resp.0] {
+                for page in 0..(MSIZE / 4096) as u64 {
+                    frames.release(PhysFrame::containing_address(PhysAddr::new(base + page * 4096)));
+                }
+            }
+        }
+    }
+}
 
 impl Transport {
     /// Send a message; the reply's body (after the header) or an errno.
@@ -195,7 +217,7 @@ impl NineP {
     }
 
     fn fid_of(&self, ino: Ino) -> FsResult<u32> {
-        self.fids.get(&ino).copied().ok_or(crate::syscall::ENOENT)
+        self.fids.get(&ino).copied().ok_or(palladiumos::syscall::ENOENT)
     }
 
     fn clunk(&mut self, fid: u32) {
@@ -292,7 +314,7 @@ impl FileSystem for NineP {
         let body = self.t.call(Msg::new(TWALK).u32(dfid).u32(new).u16(1).s(name), TWALK + 1)?;
         let mut r = Reply { b: &body, at: 0 };
         if r.u16() != 1 {
-            return Err(crate::syscall::ENOENT); // (the walk stopped short: the fid wasn't made)
+            return Err(palladiumos::syscall::ENOENT); // (the walk stopped short: the fid wasn't made)
         }
         let (_, ino) = r.qid();
         self.keep(ino, new);
@@ -412,7 +434,7 @@ impl FileSystem for NineP {
                 self.clunk(new);
                 r?;
             }
-            _ => return Err(crate::syscall::EPERM),
+            _ => return Err(palladiumos::syscall::EPERM),
         }
         self.lookup(dir, name)
     }
@@ -510,9 +532,33 @@ impl FileSystem for NineP {
     }
 }
 
+// ---- The module ------------------------------------------------------------
+
+palladiumos::module! {
+    name: "virtio_9p",
+    description: "the host's shared folder (virtio-9p), at /host",
+    license: "MIT",
+    init: init,
+    exit: exit,
+    aliases: ["virtio:d00000009"],
+}
+
+/// Connect to the host's shared folder and mount it at /host (it can't be
+/// unloaded while that's mounted: `umount /host` first).
+fn init() -> Result<(), i64> {
+    let (fs, tag) = connect().ok_or(palladiumos::syscall::ENODEV)?;
+    let _ = palladiumos::filesystem::make_dir("/host");
+    palladiumos::mounts::mount("/host", Box::new(fs));
+    palladiumos::mounts::set_device("/host", &tag);
+    palladiumos::boot_info!("Mounted the host's shared folder at /host (virtio-9p, tag {})", tag);
+    Ok(())
+}
+
+fn exit() {}
+
 /// Set up the first virtio-9p device and connect: a filesystem for its
 /// shared folder, and its mount tag.
-pub fn init() -> Option<(NineP, String)> {
+fn connect() -> Option<(NineP, String)> {
     let pci = virtio::find(9).into_iter().next()?;
     let (dev, _) = Device::new(pci, 1)?; // (VIRTIO_9P_MOUNT_TAG: the tag is in the configuration)
     dev.no_interrupts(); // (polled: each request is waited for)
@@ -520,17 +566,17 @@ pub fn init() -> Option<(NineP, String)> {
     let tag_len = (dev.config8(0) as usize | (dev.config8(1) as usize) << 8).min(64);
     let tag: String = (0..tag_len).map(|i| dev.config8(2 + i) as char).collect();
     let pages = MSIZE / 4096;
-    let mut alloc = crate::memory::FRAME_ALLOCATOR.lock();
+    let mut alloc = palladiumos::memory::FRAME_ALLOCATOR.lock();
     let a = alloc.as_mut()?;
     let req = a.allocate_contiguous(pages)?.start_address().as_u64();
     let resp = a.allocate_contiguous(pages)?.start_address().as_u64();
     drop(alloc);
     dev.start();
     let t = Transport {
-        _dev: dev,
+        dev,
         queue,
-        req: (req, crate::memory::phys_to_virt(req) as *mut u8),
-        resp: (resp, crate::memory::phys_to_virt(resp) as *mut u8),
+        req: (req, palladiumos::memory::phys_to_virt(req) as *mut u8),
+        resp: (resp, palladiumos::memory::phys_to_virt(resp) as *mut u8),
     };
     let mut fs = NineP { t, tag: tag.clone(), root: 0, fids: BTreeMap::new(), open: BTreeMap::new(), next_fid: 0 };
     let body = fs.t.call(Msg::new(TVERSION).u32(MSIZE as u32).s("9P2000.L"), TVERSION + 1).ok()?;
