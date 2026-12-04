@@ -1,70 +1,101 @@
-# PalladiumOS
+<p align="center">
+  <img src="logo/palladium-banner.png" alt="PalladiumOS" width="820">
+</p>
 
-A hobby operating system written in Rust (formerly FrostDOS) that runs real Linux programs. It has an X desktop, Wayland, OpenRC, Python, git and SSH, with no Linux kernel underneath.
+<p align="center">
+  A hobby operating system written in Rust (formerly FrostDOS) that runs real Linux programs.<br>
+  An X desktop, Wayland, OpenRC, Python, git and SSH, with no Linux kernel underneath.
+</p>
 
-![PalladiumOS](screenshots/Screenshot_20261113_184154.png)
+<p align="center">
+  <a href="https://github.com/tre4surehunter9/PalladiumOS/releases/latest"><b>Download</b></a> ·
+  <a href="#try-it"><b>Try it</b></a> ·
+  <a href="docs/"><b>Documentation</b></a> ·
+  <a href="docs/ports.md"><b>Ported software</b></a>
+</p>
 
-> [!NOTE]
-> This is my first kernel, and most of its code was written with AI (Claude Code). See [How AI was used](#how-ai-was-used).
+<p align="center">
+  <img src="screenshots/Screenshot_20261113_184154.png" alt="PalladiumOS running a desktop" width="820">
+</p>
 
-## Try it
+<blockquote>
+  <b>Note:</b> this is my first kernel, and most of its code was written with AI (Claude Code). See <a href="#how-ai-was-used">How AI was used</a>.
+</blockquote>
 
-**From a release**: download `bootimage-palladiumos.bin` and `usr.img` (the system disk) from the [latest release](https://github.com/tre4surehunter9/PalladiumOS/releases/latest), then:
+<h2 id="try-it">Try it</h2>
 
-```sh
+<table>
+  <tr>
+    <th width="50%">From a release</th>
+    <th width="50%">From source</th>
+  </tr>
+  <tr>
+    <td valign="top">
+      Download <code>bootimage-palladiumos.bin</code> and <code>usr.img</code> (the system disk) from the <a href="https://github.com/tre4surehunter9/PalladiumOS/releases/latest">latest release</a>, then:
+<pre>
 qemu-system-x86_64 -m 1G -smp 4 \
   -vga none -device virtio-vga,edid=on,xres=1280,yres=720 \
   -drive format=raw,file=bootimage-palladiumos.bin \
   -drive format=raw,file=usr.img,index=2,media=disk \
-  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net0 \
+  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 \
+  -device virtio-net-pci,netdev=net0 \
   -device virtio-keyboard-pci -device virtio-tablet-pci
-```
+</pre>
+      Add <code>-enable-kvm -cpu host -machine q35</code> if your machine has KVM: it's much faster. The release notes have the full commands (UEFI, sound, the Alpine disk, keeping your files on a disk).
+    </td>
+    <td valign="top">
+      Install Rust with <a href="https://rustup.rs">rustup</a>, QEMU and e2fsprogs, then:
+<pre>
+cargo run --release   # build and boot in QEMU
+tools/build-all.sh    # optional: the ported software
+                      # (Python, X, Weston...)
+</pre>
+      See <a href="docs/building.md">Building, running and testing</a> for the options: KVM, screen size, a shared folder, a second terminal.
+    </td>
+  </tr>
+</table>
 
-Add `-enable-kvm -cpu host -machine q35` if your machine has KVM: it's much faster. The release notes have the full commands (UEFI, sound, the Alpine disk, keeping your files on a disk).
+Log in as <code>root</code>; there's no password until you set one with <code>passwd</code>. Then try <code>startx</code>, <code>startweston</code>, <code>python3</code>, <code>htop</code> or <code>fastfetch</code>.
 
-**From source**: install Rust with [rustup](https://rustup.rs), QEMU and e2fsprogs, then:
+<h2>What it can do</h2>
 
-```sh
-cargo run --release        # build and boot in QEMU
-tools/build-all.sh         # optional: build the ported software (Python, X, Weston...)
-```
+<ul>
+  <li><b>Runs Linux programs unchanged</b>: it implements the Linux x86_64 system calls, so static and dynamic programs built for musl or glibc just run.</li>
+  <li><b>Multitasking on every CPU core</b>: processes, threads, signals, pipes, pseudo-terminals and job control.</li>
+  <li><b>Desktops</b>: an X server with IceWM and fvwm95, Wayland with Weston and Xwayland, OpenGL in software, and a graphical login (XDM).</li>
+  <li><b>Init system</b>: OpenRC, with services for SSH, logging, cron and network time.</li>
+  <li><b>Filesystems</b>: ext2 (read and write), XFS (read-only), <code>/proc</code>, <code>/dev</code>, and a folder shared with the host.</li>
+  <li><b>Networking</b>: TCP/IP over IPv4 and IPv6, DHCP, DNS, an SSH server, and a web browser.</li>
+  <li><b>Software</b>: Python 3, git, curl, bash, Vim, nano, tmux, htop, a C compiler, DOOM, DOSBox and more. Alpine Linux's packages run too.</li>
+  <li><b>Hardware</b>: BIOS and UEFI; virtio, AHCI and IDE disks; USB and PS/2 input; virtio GPU; sound.</li>
+</ul>
 
-Log in as `root`; there's no password until you set one with `passwd`. Then try `startx`, `startweston`, `python3`, `htop` or `fastfetch`.
+<h2>Documentation</h2>
 
-## What it can do
+<p>Each topic has a full page in <a href="docs/"><code>docs/</code></a>:</p>
 
-- **Runs Linux programs unchanged**: it implements the Linux x86_64 system calls, so static and dynamic programs built for musl or glibc just run.
-- **Multitasking on every CPU core**: processes, threads, signals, pipes, pseudo-terminals and job control.
-- **Desktops**: an X server with IceWM and fvwm95, Wayland with Weston and Xwayland, OpenGL in software, and a graphical login (XDM).
-- **Init system**: OpenRC, with services for SSH, logging, cron and network time.
-- **Filesystems**: ext2 (read and write), XFS (read-only), `/proc`, `/dev`, and a folder shared with the host.
-- **Networking**: TCP/IP over IPv4 and IPv6, DHCP, DNS, an SSH server, and a web browser.
-- **Software**: Python 3, git, curl, bash, Vim, nano, tmux, htop, a C compiler, DOOM, DOSBox and more. Alpine Linux's packages run too.
-- **Hardware**: BIOS and UEFI; virtio, AHCI and IDE disks; USB and PS/2 input; virtio GPU; sound.
+<table>
+  <tr><th>Topic</th><th>What's in it</th></tr>
+  <tr><td><a href="docs/building.md">Building, running and testing</a></td><td>What you need, <code>cargo run</code> and its options, and the test suite.</td></tr>
+  <tr><td><a href="docs/programs.md">Programs and the shell</a></td><td>PalladiumOS's own 57 tools, its POSIX-style shell (pipes, job control, functions, scripts), the fallback kernel shell, and writing a program in Rust.</td></tr>
+  <tr><td><a href="docs/ports.md">Ported software</a></td><td>The 44 ported programs and libraries, how <code>tools/build-all.sh</code> builds them, and what was changed to make each one work.</td></tr>
+  <tr><td><a href="docs/graphics.md">Graphics: X11 and Wayland</a></td><td><code>startx</code> with IceWM, fvwm95 or evilwm; <code>startweston</code>; the X apps and games; OpenGL; and the kernel's framebuffer, DRM/KMS and input support behind them.</td></tr>
+  <tr><td><a href="docs/openrc.md">OpenRC, services and the graphical login</a></td><td>Turning the init system on with <code>openrc-setup</code>, the services you can add, XDM's login screen, and locking the screen with slock.</td></tr>
+  <tr><td><a href="docs/filesystems.md">Disks, filesystems and devices</a></td><td>The disk layout, ext2 and XFS, <code>/proc</code> and <code>/dev</code>, keyboards, mice and evdev, a bootable USB stick, and the boot log.</td></tr>
+  <tr><td><a href="docs/networking.md">Networking and SSH</a></td><td>Sockets (TCP, UDP, raw, Unix), IPv6, routes and interfaces, <code>strace</code>, and logging in over SSH.</td></tr>
+  <tr><td><a href="docs/processes.md">Processes, threads and signals</a></td><td>The scheduler, SMP and TLB shootdowns, threads, signals, pipes, terminals and sessions.</td></tr>
+  <tr><td><a href="docs/users.md">Users and permissions</a></td><td>Accounts, passwords, file permissions, setuid, <code>su</code> and <code>sudo</code>.</td></tr>
+  <tr><td><a href="docs/c-programs.md">C programs</a></td><td>Building C programs with musl, and dynamic linking with musl or glibc.</td></tr>
+  <tr><td><a href="docs/sound.md">Sound</a></td><td>The OSS interface (<code>/dev/dsp</code>), the virtio and AC'97 sound cards, and the music players.</td></tr>
+  <tr><td><a href="docs/alpine.md">Alpine Linux</a></td><td><code>alpine</code> installs a real Alpine root filesystem, where <code>apk add</code> gets packages such as Node.js, Apache and MariaDB.</td></tr>
+  <tr><td><a href="docs/syscalls.md">System calls</a></td><td>Every Linux system call PalladiumOS implements, and how completely.</td></tr>
+  <tr><td><a href="docs/third-party.md">Third-party software</a></td><td>What's included in the release images, with versions, licences and exact sources.</td></tr>
+</table>
 
-## Documentation
+<h2 id="how-ai-was-used">How AI was used</h2>
 
-Each topic has a full page in [`docs/`](docs/):
+<p>Up to 0.4.0, AI helped with the filesystem, the shell, the text editor (as a guide), finding bugs, and the move to user mode. From 0.5.0 on, almost all new code was written with Claude Code. That includes the Linux system calls and program loader, the userland, processes and threads, the filesystems and drivers, users and logins, networking, SMP, the graphics stack (X, DRM/KMS, Wayland), OpenRC support, every port, the tests and these docs.</p>
 
-- **[Building, running and testing](docs/building.md)**: what you need, `cargo run` and its options (KVM, screen size, a shared folder, a second terminal), and the test suite.
-- **[Programs and the shell](docs/programs.md)**: PalladiumOS's own 57 tools, its POSIX-style shell (pipes, job control, functions, scripts), the fallback kernel shell, and how to write a program in Rust.
-- **[Ported software](docs/ports.md)**: the 44 ported programs and libraries, how `tools/build-all.sh` builds them, and what was changed to make each one work.
-- **[Graphics: X11 and Wayland](docs/graphics.md)**: `startx` with IceWM, fvwm95 or evilwm; `startweston`; the X apps and games; OpenGL; and the kernel's framebuffer, DRM/KMS and input support behind them.
-- **[OpenRC, services and the graphical login](docs/openrc.md)**: switching the init system on with `openrc-setup`, the services you can turn on, XDM's login screen and screen locking with slock.
-- **[Disks, filesystems and devices](docs/filesystems.md)**: the disk layout, ext2 and XFS, `/proc` and `/dev`, keyboards, mice and evdev, making a bootable USB stick, and the boot log.
-- **[Networking and SSH](docs/networking.md)**: sockets (TCP, UDP, raw, Unix), IPv6, routes and interfaces, `strace`, and logging in over SSH.
-- **[Processes, threads and signals](docs/processes.md)**: the scheduler, SMP and TLB shootdowns, threads, signals, pipes, terminals and sessions.
-- **[Users and permissions](docs/users.md)**: accounts, passwords, file permissions, setuid, `su` and `sudo`.
-- **[C programs](docs/c-programs.md)**: building C programs with musl, and dynamic linking with musl or glibc.
-- **[Sound](docs/sound.md)**: the OSS interface (`/dev/dsp`), the virtio and AC'97 sound cards, and the music players.
-- **[Alpine Linux](docs/alpine.md)**: `alpine` installs a real Alpine root filesystem, where `apk add` gets packages such as Node.js, Apache and MariaDB.
-- **[System calls](docs/syscalls.md)**: every Linux system call PalladiumOS implements, and how completely.
-- **[Third-party software](docs/third-party.md)**: what's included in the release images, with versions, licences and exact sources.
+<h2>Credits</h2>
 
-## How AI was used
-
-Up to 0.4.0, AI helped with the filesystem, the shell, the text editor (as a guide), finding bugs, and the move to user mode. From 0.5.0 on, almost all new code was written with Claude Code. That includes the Linux system calls and program loader, the userland, processes and threads, the filesystems and drivers, users and logins, networking, SMP, the graphics stack (X, DRM/KMS, Wayland), OpenRC support, every port, the tests and these docs.
-
-## Credits
-
-Philipp Oppermann, for his [Writing an OS in Rust](https://os.phil-opp.com) guide.
+<p>Philipp Oppermann, for his <a href="https://os.phil-opp.com">Writing an OS in Rust</a> guide. The logo is in <a href="logo/"><code>logo/</code></a> (SVG and PNG: the tile, the banner and a small icon).</p>
