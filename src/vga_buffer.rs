@@ -43,7 +43,8 @@ impl ColorCode {
 #[repr(C)]
 struct ScreenChar {
     /// What the cell shows: ASCII; a Latin-1 character (0xa1..=0xff, as
-    /// its code point); UNKNOWN; or BLOCK.
+    /// its code point); UNKNOWN; or a line-drawing or block character
+    /// (BOX_FIRST.., from Terminus: see BOX_CHARS).
     ascii_character: u8,
     color_code: ColorCode,
 }
@@ -51,25 +52,65 @@ struct ScreenChar {
 /// A cell's character outside ASCII and Latin-1 (drawn as U+FFFD, the
 /// replacement character).
 const UNKNOWN: u8 = 0x80;
-/// A solid block (block elements and shades, and the console's old square).
-const BLOCK: u8 = 0x81;
+/// Line drawing, corners (rounded too), double and heavy lines, blocks and
+/// shades: drawn from the Terminus font (src/fonts/terminus-box.bin, made
+/// by tools/make-console-glyphs.sh; SIL Open Font License, its text in
+/// src/fonts/OFL-Terminus.txt), as cells BOX_FIRST + their place here.
+const BOX_CHARS: [u32; 31] = [
+    0x2588, 0x2500, 0x2502, 0x250c, 0x2510, 0x2514, 0x2518, 0x251c, 0x2524, 0x252c, 0x2534, 0x253c, 0x256d, 0x256e,
+    0x256f, 0x2570, 0x2550, 0x2551, 0x2554, 0x2557, 0x255a, 0x255d, 0x2501, 0x2503, 0x2580, 0x2584, 0x258c, 0x2590,
+    0x2591, 0x2592, 0x2593,
+];
+const BOX_FIRST: u8 = 0x81;
+/// Their glyphs: 8x16, a byte a row (the leftmost pixel the top bit).
+static BOX_GLYPHS: &[u8; 31 * 16] = include_bytes!("fonts/terminus-box.bin");
+/// The cell for a character in BOX_CHARS.
+const fn box_cell(c: u32) -> u8 {
+    let mut i = 0;
+    while i < BOX_CHARS.len() {
+        if BOX_CHARS[i] == c {
+            return BOX_FIRST + i as u8;
+        }
+        i += 1;
+    }
+    UNKNOWN
+}
+/// A solid block (█).
+const BLOCK: u8 = box_cell(0x2588);
 
-/// The cell for a character: Latin-1 as itself, box drawing, blocks and
-/// arrows approximated in ASCII (the font has none of them), the rest
-/// UNKNOWN.
+/// The cell for a character: Latin-1 as itself, line drawing and blocks
+/// from Terminus (BOX_CHARS: the others as the nearest of them), arrows
+/// and the like approximated in ASCII, the rest UNKNOWN.
 fn cell_for(c: u32) -> u8 {
+    let b = box_cell(c);
+    if b != UNKNOWN {
+        return b;
+    }
     match c {
         0x20..=0x7e | 0xa1..=0xff => c as u8,
         0xa0 => b' ', // (no-break space)
-        // Box drawing: ─ ━ ═ and dashes, │ ┃ ║, the corners and joints.
-        0x2500 | 0x2501 | 0x2504 | 0x2505 | 0x2508 | 0x2509 | 0x254c | 0x254d | 0x2550 | 0x2574 | 0x2576 | 0x2578 | 0x257a | 0x257c | 0x257e => b'-',
-        0x2502 | 0x2503 | 0x2506 | 0x2507 | 0x250a | 0x250b | 0x254e | 0x254f | 0x2551 | 0x2575 | 0x2577 | 0x2579 | 0x257b | 0x257d | 0x257f => b'|',
-        0x250c..=0x254b | 0x2552..=0x2570 => b'+',
+        // The other lines: dashed and half lines as whole light ones,
+        // heavy and double corners and joints as light ones.
+        0x2504 | 0x2505 | 0x2508 | 0x2509 | 0x254c | 0x254d | 0x2574 | 0x2576 | 0x2578 | 0x257a | 0x257c | 0x257e => box_cell(0x2500),
+        0x2506 | 0x2507 | 0x250a | 0x250b | 0x254e | 0x254f | 0x2575 | 0x2577 | 0x2579 | 0x257b | 0x257d | 0x257f => box_cell(0x2502),
+        0x250d..=0x250f | 0x2552 | 0x2553 => box_cell(0x250c),
+        0x2511..=0x2513 | 0x2555 | 0x2556 => box_cell(0x2510),
+        0x2515..=0x2517 | 0x2558 | 0x2559 => box_cell(0x2514),
+        0x2519..=0x251b | 0x255b | 0x255c => box_cell(0x2518),
+        0x251d..=0x2523 | 0x255e..=0x2560 => box_cell(0x251c),
+        0x2525..=0x252b | 0x2561..=0x2563 => box_cell(0x2524),
+        0x252d..=0x2533 | 0x2564..=0x2566 => box_cell(0x252c),
+        0x2535..=0x253b | 0x2567..=0x2569 => box_cell(0x2534),
+        0x253d..=0x254b | 0x256a..=0x256c => box_cell(0x253c),
         0x2571 => b'/',
         0x2572 => b'\\',
         0x2573 => b'X',
-        // Block elements and shades: a block.
-        0x2580..=0x259f | 0x25a0 | 0x25aa | 0x25ac | 0x25ae => BLOCK,
+        // The other blocks: eighths as halves, quadrants and squares solid.
+        0x2581..=0x2587 => box_cell(0x2584),
+        0x2589..=0x258f => box_cell(0x258c),
+        0x2594 => box_cell(0x2580),
+        0x2595 => box_cell(0x2590),
+        0x2596..=0x259f | 0x25a0 | 0x25aa | 0x25ac | 0x25ae => BLOCK,
         // Triangles and arrows (sort markers, tree views).
         0x25b2 | 0x25b3 | 0x25b4 | 0x25b5 | 0x2191 => b'^',
         0x25bc | 0x25bd | 0x25be | 0x25bf | 0x2193 => b'v',
@@ -518,10 +559,16 @@ impl Writer {
             let line = unsafe { fb.buf.add(((y0 + py) * fb.stride + x0) * fb.bpp) };
             for px_i in 0..CELL_W * k {
                 let x = px_i / k;
-                // How much foreground: the glyph's coverage, a solid block for
-                // BLOCK, full for the cursor's line.
+                // How much foreground: the glyph's coverage (Terminus's 8x16
+                // line and block glyphs in the 9-pixel cell: the 9th column
+                // repeats the 8th, as VGA did, so lines join), full for the
+                // cursor's line.
                 let mut on: u32 = match (ch.ascii_character, &glyph) {
-                    (BLOCK, _) => if (2..CELL_W - 1).contains(&x) && (4..CELL_H - 3).contains(&y) { 255 } else { 0 },
+                    (c @ BOX_FIRST..=0x9f, _) => {
+                        let row = BOX_GLYPHS[(c - BOX_FIRST) as usize * 16 + y];
+                        let bit = if x < 8 { row >> (7 - x) & 1 } else { row & 1 };
+                        if bit != 0 { 255 } else { 0 }
+                    }
                     (_, Some(g)) => g.raster().get(y).and_then(|r| r.get(x)).copied().unwrap_or(0) as u32,
                     _ => 0,
                 };

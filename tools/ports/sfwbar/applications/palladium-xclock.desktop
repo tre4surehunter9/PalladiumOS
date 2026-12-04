@@ -3,5 +3,6 @@ Type=Application
 Name=Clock
 Comment=xclock
 Exec=xclock
-Icon=clock
+Icon=xclock
+StartupWMClass=XClock
 Categories=Utility;Clock;

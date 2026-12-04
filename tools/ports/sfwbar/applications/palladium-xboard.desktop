@@ -3,5 +3,6 @@ Type=Application
 Name=XBoard
 Comment=Chess
 Exec=xboard
-Icon=applications-games
+Icon=xboard
+StartupWMClass=XBoard
 Categories=Game;BoardGame;

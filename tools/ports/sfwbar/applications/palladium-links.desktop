@@ -3,5 +3,6 @@ Type=Application
 Name=Links
 Comment=Web browser
 Exec=links -g
-Icon=web-browser
+Icon=links
+StartupWMClass=Links
 Categories=Network;WebBrowser;

@@ -12,6 +12,7 @@ What each runlevel starts, and what you can add (`rc-update add NAME default`; `
 
 | Service | What | Runlevel |
 |---|---|---|
+| `hwclock` | the CMOS clock: the time read from it at boot, and saved into it at shutdown (`/dev/rtc`), so the time `ntpd` or `date -s` set survives a reboot | boot |
 | `localmount` | the disks in `/etc/fstab` (BusyBox's `mount -a`; the kernel mounts `/`, `/usr`, `/proc` and the rest itself: list only disks you add, e.g. `/dev/vdd /mnt/data xfs ro 0 0`) | boot |
 | `bootmisc` | OpenRC's own: `/tmp` wiped, `/var/run` cleaned, login records | boot |
 | `syslog`, `klogd` | the system log (BusyBox's `syslogd` and `klogd`): programs' messages (`logger`, Dropbear, crond, ntpd) and the kernel's in `/var/log/messages` | boot |
@@ -19,7 +20,7 @@ What each runlevel starts, and what you can add (`rc-update add NAME default`; `
 | `dropbear` | the SSH server, its host keys made the first time (see [SSH](networking.md#ssh)) | add it |
 | `crond` | scheduled jobs (BusyBox's `crond`): `crontab -e` | add it |
 | `ntpd` | the clock set and kept right from the network (BusyBox's `ntpd`, `pool.ntp.org`) | add it |
-| `display` | the graphical login (XDM), or a desktop for one account without one: see below | add it |
+| `display` | the graphical login (XDM or greetd), or a desktop for one account without one: see below | add it |
 
 `/var/run` and `/var/lock` are links to `/run` (in memory) once `openrc-setup` has run, as on Linux. Running `openrc-setup` again after an update brings the services' scripts up to date (your `/etc/conf.d` settings stay).
 
@@ -27,5 +28,10 @@ What each runlevel starts, and what you can add (`rc-update add NAME default`; `
 `rc-update add display default` (then reboot, or `rc-service display start`): [XDM](https://gitlab.freedesktop.org/xorg/app/xdm) 1.1.17, the X display manager, puts a login screen on the X server: your account and password, then **your X session as you** (your `~/.xsession` if it's executable, e.g. `exec fvwm95`; IceWM with an xterm otherwise; F1 instead of Enter: just an xterm). Logging out (IceWM's Logout) brings the login screen back, on a fresh X server; Ctrl+R restarts it. Each session's X server takes only that session's programs (an `-auth` cookie in `~/.Xauthority`). Its log: `/var/log/xdm.log`; the session's messages: `~/.xsession-errors`. Accounts without a password log in with an empty one, as at the console (until `passwd` sets one).
 
 **Locking the screen**: `slock` (suckless.org's, 1.7), or IceWM's Lock Workstation (Ctrl+Alt+Del, or the Logout menu): the screen goes black, typing turns it blue, a wrong password red, yours back to the desktop. It needs your account to have a password (`passwd`): without one it says so instead of locking (nothing could unlock it).
+
+### greetd: X and Wayland sessions
+`DISPLAY_MANAGER="greetd"` in `/etc/conf.d/display` uses [greetd](https://sr.ht/~kennylevinsen/greetd/) 0.10 with the [tuigreet](https://github.com/apognu/tuigreet) greeter instead of XDM: a login screen on the console, where **F3** picks the session. The X sessions are IceWM and fvwm95 (`/usr/share/xsessions`); the Wayland sessions are labwc and Weston (`/usr/share/wayland-sessions`); without a session, you get a shell. It remembers each account's last session. greetd runs the greeter as the `greeter` account, checks the password through PAM, then starts the session as you; the session's end brings the login screen back. Its settings: `/etc/greetd/config.toml`.
+
+**PAM**: [Linux-PAM](https://github.com/linux-pam/linux-pam) 1.7 (`tools/ports/pam.sh`), for the programs that log people in through it (greetd). Its modules are in `/usr/lib/security`, and the services' settings in `/usr/lib/pam.d` (`login`, `greetd`, `other`...). Your own `/etc/pam.d` files come first. `unix_chkpwd` (setuid root) checks a password for a program running as you. PalladiumOS's own `login`, `su` and `passwd` keep reading `/etc/shadow` themselves.
 
 In `/etc/conf.d/display`, `DISPLAY_MANAGER="x11"` starts X with IceWM for `DISPLAY_USER` without a login (`startx`), `"weston"` Weston (`startweston`). While the graphical side runs it has the keyboard; the console's text login waits underneath (the virtio console and SSH work as ever). PalladiumOS has one screen (no Ctrl+Alt+F2 consoles yet).

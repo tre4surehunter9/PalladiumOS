@@ -3,5 +3,5 @@ Type=Application
 Name=micro
 Comment=Text editor
 Exec=foot micro
-Icon=accessories-text-editor
+Icon=micro
 Categories=Utility;TextEditor;

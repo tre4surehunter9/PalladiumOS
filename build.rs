@@ -336,6 +336,15 @@ fn ported_programs(root: &std::path::Path) -> Vec<(String, PathBuf)> {
 /// and libraries, staged by tools/ports/tcc.sh) as an ext2 image, made
 /// fresh every build so it never mixes with your files on disk.img. An
 /// empty image when there's no sysroot (QEMU always attaches it).
+/// How many files, links and folders are under `dir` (not following links).
+fn count_entries(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| 1 + if e.file_type().map(|t| t.is_dir()).unwrap_or(false) { count_entries(&e.path()) } else { 0 })
+        .sum()
+}
+
 fn make_system_disk(root: &std::path::Path, target: &std::path::Path) {
     let sysroot = root.join("target/sysroot");
     println!("cargo:rerun-if-changed=target/sysroot");
@@ -353,7 +362,10 @@ fn make_system_disk(root: &std::path::Path, target: &std::path::Path) {
     // go on other disks).
     let used = dir_size(&source) / 1024;
     let size = format!("{}K", (used * 11 / 10 + 16 * 1024).max(4096));
-    if !mke2fs(&image, &size, Some(&source), &[]) {
+    // Inodes for every file, link and folder, and room: the icon theme's
+    // many small files outnumber what mke2fs gives for the size.
+    let inodes = format!("{}", (count_entries(&source) * 5 / 4 + 4096).max(8192));
+    if !mke2fs(&image, &size, Some(&source), &["-N", &inodes]) {
         return;
     }
     // The files belong to root, not to whoever ran the build (mke2fs -d

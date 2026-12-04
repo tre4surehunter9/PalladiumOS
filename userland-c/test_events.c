@@ -179,9 +179,14 @@ static int misc(void)
     /* times(): ticks since boot, and this process's CPU time. */
     struct tms t;
     volatile unsigned long spin = 0;
-    for (unsigned long i = 0; i < 50000000; i++) spin += i;
-    (void)spin; /* (only there to use CPU time) */
-    clock_t now = times(&t);
+    /* Use CPU time until some is counted (a tick's worth: a fixed loop
+       could end before one on a fast machine), for at most 5 seconds. */
+    clock_t start = times(&t), now;
+    do {
+        for (unsigned long i = 0; i < 10000000; i++) spin += i;
+        now = times(&t);
+    } while (t.tms_utime == 0 && now - start < 5 * sysconf(_SC_CLK_TCK));
+    (void)spin;
     CHECK(now > 0 && t.tms_utime > 0 && t.tms_utime <= now && t.tms_cutime == 0);
 
     /* fchmodat2 with AT_SYMLINK_NOFOLLOW (how musl chmods for apk): sets

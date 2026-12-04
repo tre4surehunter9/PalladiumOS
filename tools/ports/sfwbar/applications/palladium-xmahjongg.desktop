@@ -3,5 +3,6 @@ Type=Application
 Name=Mahjongg
 Comment=xmahjongg
 Exec=xmahjongg
-Icon=applications-games
+Icon=kmahjongg
+StartupWMClass=xmahjongg
 Categories=Game;

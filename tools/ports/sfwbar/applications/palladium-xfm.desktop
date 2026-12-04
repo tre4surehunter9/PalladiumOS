@@ -4,4 +4,5 @@ Name=xfm
 Comment=File manager
 Exec=xfm
 Icon=system-file-manager
+StartupWMClass=Xfm
 Categories=System;FileManager;

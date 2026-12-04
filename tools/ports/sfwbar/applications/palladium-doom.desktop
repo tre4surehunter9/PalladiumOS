@@ -3,5 +3,6 @@ Type=Application
 Name=DOOM
 Comment=Freedoom
 Exec=doom
-Icon=applications-games
+Icon=doom
+StartupWMClass=doom
 Categories=Game;

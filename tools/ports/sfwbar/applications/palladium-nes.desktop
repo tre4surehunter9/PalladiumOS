@@ -4,4 +4,5 @@ Name=NES games
 Comment=The NES emulator
 Exec=nes
 Icon=applications-games
+StartupWMClass=nes
 Categories=Game;

@@ -4,7 +4,7 @@
 
 <p align="center">
   A hobby operating system written in Rust (formerly FrostDOS) that runs real Linux programs.<br>
-  An X desktop, Wayland, OpenRC, Python, git and SSH, with no Linux kernel underneath.
+  X and Wayland desktops, OpenRC, Python, git and SSH, with no Linux kernel underneath.
 </p>
 
 <p align="center">
@@ -55,14 +55,14 @@ tools/build-all.sh    # optional: the ported software
   </tr>
 </table>
 
-Log in as <code>root</code>; there's no password until you set one with <code>passwd</code>. Then try <code>startx</code>, <code>startweston</code>, <code>python3</code>, <code>htop</code> or <code>fastfetch</code>.
+Log in as <code>root</code>; there's no password until you set one with <code>passwd</code>. Then try <code>startx</code>, <code>startlabwc</code>, <code>startweston</code>, <code>python3</code>, <code>htop</code> or <code>fastfetch</code>.
 
 <h2>What it can do</h2>
 
 <ul>
   <li><b>Runs Linux programs unchanged</b>: it implements the Linux x86_64 system calls, so static and dynamic programs built for musl or glibc just run.</li>
   <li><b>Multitasking on every CPU core</b>: processes, threads, signals, pipes, pseudo-terminals and job control.</li>
-  <li><b>Desktops</b>: an X server with IceWM and fvwm95, Wayland with Weston and Xwayland, OpenGL in software, and a graphical login (XDM).</li>
+  <li><b>Desktops</b>: an X server with IceWM and fvwm95; Wayland with labwc and its sfwbar taskbar, or Weston, running X programs through Xwayland; OpenGL in software; and a graphical login (XDM, or greetd for X and Wayland sessions).</li>
   <li><b>Init system</b>: OpenRC, with services for SSH, logging, cron and network time.</li>
   <li><b>Filesystems</b>: ext2 (read and write), XFS (read-only), <code>/proc</code>, <code>/dev</code>, and a folder shared with the host.</li>
   <li><b>Networking</b>: TCP/IP over IPv4 and IPv6, DHCP, DNS, an SSH server, and a web browser.</li>
@@ -78,9 +78,9 @@ Log in as <code>root</code>; there's no password until you set one with <code>pa
   <tr><th>Topic</th><th>What's in it</th></tr>
   <tr><td><a href="docs/building.md">Building, running and testing</a></td><td>What you need, <code>cargo run</code> and its options, and the test suite.</td></tr>
   <tr><td><a href="docs/programs.md">Programs and the shell</a></td><td>PalladiumOS's own 57 tools, its POSIX-style shell (pipes, job control, functions, scripts), the fallback kernel shell, and writing a program in Rust.</td></tr>
-  <tr><td><a href="docs/ports.md">Ported software</a></td><td>The 44 ported programs and libraries, how <code>tools/build-all.sh</code> builds them, and what was changed to make each one work.</td></tr>
-  <tr><td><a href="docs/graphics.md">Graphics: X11 and Wayland</a></td><td><code>startx</code> with IceWM, fvwm95 or evilwm; <code>startweston</code>; the X apps and games; OpenGL; and the kernel's framebuffer, DRM/KMS and input support behind them.</td></tr>
-  <tr><td><a href="docs/openrc.md">OpenRC, services and the graphical login</a></td><td>Turning the init system on with <code>openrc-setup</code>, the services you can add, XDM's login screen, and locking the screen with slock.</td></tr>
+  <tr><td><a href="docs/ports.md">Ported software</a></td><td>The 50 ported programs and libraries, how <code>tools/build-all.sh</code> builds them, and what was changed to make each one work.</td></tr>
+  <tr><td><a href="docs/graphics.md">Graphics: X11 and Wayland</a></td><td><code>startx</code> with IceWM, fvwm95 or evilwm; <code>startlabwc</code> (labwc and sfwbar) and <code>startweston</code>; the X apps and games; OpenGL; and the kernel's framebuffer, DRM/KMS and input support behind them.</td></tr>
+  <tr><td><a href="docs/openrc.md">OpenRC, services and the graphical login</a></td><td>Turning the init system on with <code>openrc-setup</code>, the services you can add, the login screens (XDM, or greetd with X and Wayland sessions and PAM), and locking the screen with slock.</td></tr>
   <tr><td><a href="docs/filesystems.md">Disks, filesystems and devices</a></td><td>The disk layout, ext2 and XFS, <code>/proc</code> and <code>/dev</code>, keyboards, mice and evdev, a bootable USB stick, and the boot log.</td></tr>
   <tr><td><a href="docs/networking.md">Networking and SSH</a></td><td>Sockets (TCP, UDP, raw, Unix), IPv6, routes and interfaces, <code>strace</code>, and logging in over SSH.</td></tr>
   <tr><td><a href="docs/processes.md">Processes, threads and signals</a></td><td>The scheduler, SMP and TLB shootdowns, threads, signals, pipes, terminals and sessions.</td></tr>

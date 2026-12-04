@@ -21,7 +21,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-ALL_PORTS="lua dash tcc micropython busybox dropbear fonts tinyx x11-clients fvwm95 x11-apps xterm links tcltk vim xfm fastfetch cxx icewm sdl games doom dosbox nes sudo mpg123 vorbis sox mesa weston labwc sfwbar swaybg openrc pam greetd bash less nano htop tmux zip micro curl git pylibs python xdm mandoc"
+ALL_PORTS="lua dash tcc micropython busybox dropbear fonts tinyx x11-clients fvwm95 x11-apps xterm links tcltk vim xfm fastfetch cxx icewm sdl games doom dosbox nes sudo mpg123 vorbis sox mesa weston labwc sfwbar icons swaybg openrc pam greetd bash less nano htop tmux zip micro curl git pylibs python xdm mandoc"
 STAMPS=target/ports/stamps
 
 # What each port produces (relative to target/).
@@ -49,6 +49,7 @@ outputs() {
         mesa) echo "ports/mesa/lib/libGL.a sysroot/bin/glxgears sysroot/bin/glxinfo" ;;
         labwc) echo "sysroot/bin/labwc sysroot/bin/startlabwc sysroot/lib/libwlroots-0.20.so sysroot/share/wayland-sessions/labwc.desktop" ;;
         sfwbar) echo "sysroot/bin/sfwbar sysroot/lib/libgtk-3.so.0 sysroot/share/sfwbar/sfwbar.config" ;;
+        icons) echo "sysroot/share/icons/Papirus/index.theme sysroot/etc/xdg/gtk-3.0/settings.ini" ;;
         swaybg) echo "sysroot/bin/swaybg sysroot/share/backgrounds/palladiumos.png" ;;
         pam) echo "sysroot/lib/libpam.so.0 sysroot/lib/security/pam_unix.so sysroot/sbin/unix_chkpwd sysroot/lib/pam.d/login" ;;
         greetd) echo "sysroot/sbin/greetd sysroot/bin/tuigreet sysroot/share/greetd/config.toml" ;;

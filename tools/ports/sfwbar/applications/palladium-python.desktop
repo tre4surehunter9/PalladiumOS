@@ -3,5 +3,5 @@ Type=Application
 Name=Python
 Comment=Python 3
 Exec=foot python3
-Icon=text-x-python
+Icon=python
 Categories=Development;

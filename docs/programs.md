@@ -28,10 +28,10 @@ PalladiumOS's own tools (57 of them), written in Rust, live in `/bin` and run fr
 * ln - hard links, or symbolic links with `-s`; readlink shows where a link points
 * chmod - permissions, octal (`755`) or symbolic (`u+x,go-w`)
 * df / du - free disk space of everything mounted (with each disk's device: `/dev/hdb`, `/dev/sda2`...; `mount` and `/proc/mounts` name them the same way), and space used by files (`-h` for K/M/G, `du -s` totals)
-* stat - a file's type, size, inode, links, permissions and time
+* stat - a file's type, size, inode, links, permissions and time; `-c FORMAT` (or `--printf`) shows just what you ask for, as GNU `stat` does (`stat -c '%a %U %s' FILE`); `-L` follows links
 * ps - list processes (PID, parent, state, CPU time, memory, command)
 * top - live process view, refreshed every second (`q` quits)
-* free - memory use (`-h` for M/G); mount - what's mounted where
+* free - memory use (`-h` for M/G); mount - what's mounted where, and `mount -t TYPE DEVICE DIR` (`-o ro`) to mount a disk (ext2, XFS); umount - unmount one again
 * pgrep / pkill - find or signal processes by name (`-l`, `-x`, `pkill -9 name`)
 * sync - writes cached data to the disk
 * grep - prints matching lines (`-i -v -n -c -q -F`; `.` `*` `^` `$` patterns)

@@ -122,18 +122,26 @@ if ! done_ wlroots; then
     meson_port wlroots -Dbackends=drm,libinput -Drenderers=[] -Dallocators=[] -Dxwayland=enabled -Dsession=enabled \
         -Dexamples=false -Dcolor-management=disabled -Dlibliftoff=disabled -Dxcb-errors=disabled
 fi
-# ---- labwc 0.20.3.
-if ! done_ labwc; then
+# ---- libsfdo 0.1.4 (freedesktop.org's desktop entries and icon themes:
+# labwc's window and menu icons).
+if ! done_ libsfdo; then
+    fetch libsfdo-v0.1.4 https://gitlab.freedesktop.org/vyivel/libsfdo/-/archive/v0.1.4/libsfdo-v0.1.4.tar.gz \
+        9d74a9bff1f872e38ab662d8e2b5f6ecd404d7f82f84e9c324013f856688fa2d
+    meson_port libsfdo -Dexamples=false -Dtests=false
+fi
+# ---- labwc 0.20.3: with icons (PNG: icons.sh's Papirus; no SVG library).
+# (Its stamp is labwc-icons: one built without icons is built again.)
+if ! done_ labwc-icons; then
     fetch labwc-0.20.3 https://github.com/labwc/labwc/archive/0.20.3/labwc-0.20.3.tar.gz \
         1e70a5b74f149c5b47da76063dbdf967c44b2d7b6e94d3fdf65f70fc252f65c9
-    meson_port labwc -Dxwayland=enabled -Dsvg=disabled -Dicon=disabled -Dnls=disabled -Dman-pages=disabled \
+    meson_port labwc -Dxwayland=enabled -Dsvg=disabled -Dicon=enabled -Dnls=disabled -Dman-pages=disabled \
         -Dlabnag=disabled -Dsystemd-session=disabled -Dtest=disabled
 fi
 
 # ---- Onto the system disk.
 mkdir -p "$SYSROOT/lib" "$SYSROOT/bin" "$SYSROOT/share"
 for lib in libpcre2-8 libglib-2.0 libgobject-2.0 libgio-2.0 libgmodule-2.0 libgthread-2.0 libfribidi libharfbuzz \
-    libpango-1.0 libpangocairo-1.0 libpangoft2-1.0 libxml2 libxcb-icccm libxcb-ewmh libwlroots-0.20; do
+    libpango-1.0 libpangocairo-1.0 libpangoft2-1.0 libxml2 libxcb-icccm libxcb-ewmh libwlroots-0.20 libsfdo-basedir libsfdo-desktop libsfdo-desktop-file libsfdo-icon; do
     cp -a "$R"/usr/lib/$lib.so* "$SYSROOT/lib/"
 done
 install -m 755 -s "$R/usr/bin/labwc" "$SYSROOT/bin/labwc"

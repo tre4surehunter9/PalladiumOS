@@ -4,4 +4,5 @@ Name=xjewel
 Comment=Falling jewels
 Exec=xjewel
 Icon=applications-games
+StartupWMClass=xjewel
 Categories=Game;

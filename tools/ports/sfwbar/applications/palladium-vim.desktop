@@ -3,5 +3,5 @@ Type=Application
 Name=Vim
 Comment=Text editor
 Exec=foot vim
-Icon=accessories-text-editor
+Icon=vim
 Categories=Utility;TextEditor;

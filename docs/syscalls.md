@@ -65,7 +65,7 @@ PalladiumOS uses the Linux x86_64 syscall ABI (`rax` = number, arguments in `rdi
 | 92/93/94/260 | chown, fchown, lchown, fchownat | yes |
 | 95 | umask | yes |
 | 96 | gettimeofday | yes |
-| 164 / 227 | settimeofday, clock_settime | the date (root only; `date -s`, ntpd): until the next boot (the CMOS clock stays as it was) |
+| 164 / 227 | settimeofday, clock_settime | the date (root only; `date -s`, ntpd); `hwclock -w` (or OpenRC's `hwclock` service at shutdown) saves it in the CMOS clock through `/dev/rtc` |
 | 159 / 305 | adjtimex, clock_adjtime | ntpd's: offsets applied at once (not slewed), frequency and status kept and read back |
 | 103 | syslog | the kernel's log (klogctl: klogd, `busybox dmesg`) |
 | 97 / 302 | getrlimit, prlimit64 | reports the limits (setting is ignored) |
@@ -112,7 +112,7 @@ PalladiumOS uses the Linux x86_64 syscall ABI (`rax` = number, arguments in `rdi
 | 228 | clock_gettime | yes (time since boot) |
 | 230 | clock_nanosleep | yes (`TIMER_ABSTIME` too) |
 | 231 | exit_group | yes |
-| 232 / 281 / 441 | epoll_wait, epoll_pwait, epoll_pwait2 | level-triggered (edge-triggered requests too), `EPOLLONESHOT`, timeouts |
+| 232 / 281 / 441 | epoll_wait, epoll_pwait, epoll_pwait2 | level-triggered and edge-triggered (`EPOLLET`: reported again only when something new happens to the file), `EPOLLONESHOT`, timeouts |
 | 233 | epoll_ctl | `ADD`, `MOD`, `DEL` (regular files refused, as on Linux) |
 | 247 | waitid | `P_ALL`, `P_PID`, `P_PGID`; `WEXITED`, `WSTOPPED`, `WCONTINUED`, `WNOHANG`, `WNOWAIT` |
 | 251 / 252 | ioprio_set, ioprio_get | accepted (no I/O priorities) |

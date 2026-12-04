@@ -3,5 +3,6 @@ Type=Application
 Name=Calculator
 Comment=xcalc
 Exec=xcalc
-Icon=accessories-calculator
+Icon=xcalc
+StartupWMClass=XCalc
 Categories=Utility;Calculator;

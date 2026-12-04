@@ -2,6 +2,9 @@
 <!-- PalladiumOS's labwc settings (yours: ~/.config/labwc/rc.xml). -->
 <labwc_config>
   <theme>
+    <!-- The icon theme (window titles, menus): icons.sh's Papirus. -->
+    <icon>Papirus</icon>
+    <fallbackAppIcon>application-x-executable</fallbackAppIcon>
     <cornerRadius>6</cornerRadius>
     <font place="ActiveWindow"><name>DejaVu Sans</name><size>10</size><weight>bold</weight></font>
     <font place="InactiveWindow"><name>DejaVu Sans</name><size>10</size></font>
