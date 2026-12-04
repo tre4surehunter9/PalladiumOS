@@ -276,7 +276,7 @@ def main():
         made.append(name)
 
     groups = {s.split(None, 1)[1]: conf[s] for s in conf.sections() if s.startswith("group ")}
-    grouped = {p for g in groups.values() for p in g.get("packages", "").split() if p != "*"}
+    grouped = {p for g in groups.values() for p in g.get("packages", "").split() if p != "*" and p not in groups}
     unresolved = {}
     for pkg in sorted(files):
         sec = conf[f"package {pkg}"] if conf.has_section(f"package {pkg}") else {}
@@ -302,7 +302,7 @@ def main():
         members = sec.get("packages", "").split()
         if "*" in members:
             members = [p for p in files if p not in grouped]
-        members = [p for p in members if p in files]
+        members = [p for p in members if p in files or p in groups]
         group_members[name] = members
         digest = hashlib.sha256(" ".join(sorted(members)).encode()).hexdigest()
         mkpkg(name, next_version(name, digest), empty, sec.get("description", name), "MIT", members, name)
@@ -322,11 +322,20 @@ def main():
     for so, users in sorted(unresolved.items()):
         if so not in ("ld-linux-x86-64.so.2", "libm.so.6"):
             print(f"  (no package provides {so}, needed by {' '.join(sorted(users))})")
-    # The system disks get a group's packages by name, not the group: apk's
-    # world (/etc/apk/world) lists each, so `apk del htop` just removes
-    # htop (a group in the world would keep every one of its packages).
+    # The system disks' world (/etc/apk/world): palladium-base, as Alpine's
+    # alpine-base (its packages stay: the C library, apk, OpenRC...), and
+    # every other package by name, not their groups, so `apk del htop` just
+    # removes htop (a group in the world keeps every package it names).
     def members(*names):
-        return sorted({p for n in names for p in group_members[n]})
+        base = set(group_members["palladium-base"])
+        out = set()
+        for n in names:
+            for p in group_members[n]:
+                if p in groups:
+                    continue  # (palladium-base: added below)
+                if p not in base:
+                    out.add(p)
+        return ["palladium-base"] + sorted(out)
     if usr_img:
         make_usr_img(members("palladium-desktop"), os.path.join(OUT, "usr.img"), 1024)
     if dev_img:

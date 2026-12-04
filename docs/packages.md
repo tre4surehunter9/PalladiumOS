@@ -14,7 +14,7 @@ apk upgrade                # update what's installed
 apk info                   # what's installed
 ```
 
-Installing and removing needs root. Any package can be removed on its own (`apk del htop`) unless another installed package needs it: apk says which. The groups below are shortcuts for installing many at once; `apk del palladium-x11` removes what that group installed.
+Installing and removing needs root. Any package can be removed on its own (`apk del htop`) unless another installed package needs it (apk says which), except those in `palladium-base`, as with Alpine's `alpine-base`: the C libraries, apk itself, OpenRC, PAM, BusyBox's tools and the login, without which PalladiumOS can't start, log you in or install anything. The other groups below are shortcuts for installing many packages at once; `apk del palladium-x11` removes what that group installed.
 
 (On 0.8.3's system disk, apk's list of what you asked for, `/etc/apk/world`, has the group `palladium-desktop` instead of its packages, which keeps every one of them installed. To list them one by one instead, without changing what's installed: `apk add $(apk info -R palladium-desktop | tail -n +2) && apk del palladium-desktop`.) Packages install into `/usr`, the system disk (`usr.img`), which is writable for this. apk's settings and its list of what's installed live there too (`/etc/apk` and `/lib/apk` are links to `/usr/etc/apk` and `/usr/lib/apk`), so they stay with the files they describe. Upgrade with `apk upgrade` rather than replacing `usr.img`: a new `usr.img` would bring a fresh system without the packages you added.
 
@@ -23,6 +23,7 @@ Each port (see [Ported Software](ports.md)) is a package of its own, named after
 
 | Package | What's in it |
 |---|---|
+| `palladium-base` | What PalladiumOS can't do without: the C libraries (musl's, and glibc's for Linux programs), apk, OpenRC, PAM, BusyBox's tools, the login (greetd). In every system's world. |
 | `palladium-desktop` | The default system: the labwc (Wayland) desktop and its programs, the shell tools, Python, git, curl, the C compiler and everything else. This is what `usr.img` has. |
 | `palladium-x11` | The X11 desktop: the X server (TinyX, `startx`), IceWM, fvwm95, XDM, xterm, the X programs (xclock, xcalc...), xfm, Tcl/Tk, the X games, DOOM, DOSBox and the NES games, and Mesa's OpenGL. Not installed by default. |
 
