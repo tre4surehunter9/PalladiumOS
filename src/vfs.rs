@@ -319,6 +319,33 @@ pub fn read_whole_file(path: &str) -> Result<Vec<u8>, i64> {
     Ok(data)
 }
 
+/// Read the whole of open file `fd` from the start (finit_module).
+pub fn read_whole_fd(fd: u64) -> Result<Vec<u8>, i64> {
+    let saved = sys_lseek(fd, 0, 1);
+    if saved >= 0 {
+        sys_lseek(fd, 0, 0);
+    }
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let result = loop {
+        let n = sys_read(fd, &mut buf);
+        if n < 0 {
+            break Err(-n);
+        }
+        if n == 0 {
+            break Ok(());
+        }
+        out.extend_from_slice(&buf[..n as usize]);
+        if out.len() > 64 << 20 {
+            break Err(27); // EFBIG
+        }
+    };
+    if saved >= 0 {
+        sys_lseek(fd, saved as u64, 0);
+    }
+    result.map(|()| out)
+}
+
 /// Read a NUL-terminated string from user memory (paths, argv entries).
 pub fn user_string(ptr: u64) -> Result<String, i64> {
     user_cstr(ptr)
@@ -1836,7 +1863,20 @@ pub fn sys_mount(source: u64, target: u64, fstype: u64, flags: u64, _data: u64) 
         "proc" => alloc::boxed::Box::new(crate::procfs::ProcFs),
         "devtmpfs" | "devfs" => alloc::boxed::Box::new(crate::devfs::DevFs),
         "tmpfs" => alloc::boxed::Box::new(crate::fdfs::Fdfs::new()),
-        "xfs" | "ext2" => {
+        _ => {
+            // A disk filesystem: ext2 (built in), or a type a module adds
+            // (loaded now if it isn't yet: mount -t xfs loads xfs.ko).
+            let other = if kind == "ext2" {
+                None
+            } else {
+                if mounts::filesystem_type(&kind).is_none() && !crate::module::request(&kind) {
+                    return -ENODEV;
+                }
+                match mounts::filesystem_type(&kind) {
+                    Some(m) => Some(m),
+                    None => return -ENODEV,
+                }
+            };
             let dev = match user_path(source) {
                 Ok(d) => d,
                 Err(e) => return -e,
@@ -1845,13 +1885,12 @@ pub fn sys_mount(source: u64, target: u64, fstype: u64, flags: u64, _data: u64) 
                 return -EBUSY;
             }
             let Some(disk) = crate::block::device_by_name(&dev) else { return -ENXIO };
-            let fs: alloc::boxed::Box<dyn mounts::FileSystem> = if kind == "xfs" {
-                match crate::xfs::Xfs::mount(disk) {
-                    Ok(x) => alloc::boxed::Box::new(x),
-                    Err(_) => return -EINVAL,
-                }
-            } else {
-                match crate::ext2::Ext2::mount(disk) {
+            let fs: alloc::boxed::Box<dyn mounts::FileSystem> = match other {
+                Some(mount) => match mount(disk, flags & MS_RDONLY != 0) {
+                    Ok(fs) => fs,
+                    Err(e) => return -e,
+                },
+                None => match crate::ext2::Ext2::mount(disk) {
                     Ok(mut e) => {
                         if flags & MS_RDONLY != 0 {
                             e.make_read_only();
@@ -1859,7 +1898,7 @@ pub fn sys_mount(source: u64, target: u64, fstype: u64, flags: u64, _data: u64) 
                         alloc::boxed::Box::new(e)
                     }
                     Err(_) => return -EINVAL,
-                }
+                },
             };
             if mounts::list().iter().any(|(p, _)| *p == real) {
                 return -EBUSY;
@@ -1868,7 +1907,6 @@ pub fn sys_mount(source: u64, target: u64, fstype: u64, flags: u64, _data: u64) 
             mounts::set_device(&real, &dev);
             return 0;
         }
-        _ => return -ENODEV,
     };
     if mounts::list().iter().any(|(p, _)| *p == real) {
         return -EBUSY;

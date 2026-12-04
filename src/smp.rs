@@ -235,6 +235,37 @@ pub fn shootdown(p4: u64) {
     }
 }
 
+/// After taking away kernel mappings (a module unloaded): make every other
+/// running core flush its TLB, and wait until they have. Called with the
+/// kernel lock held.
+pub fn shootdown_all() {
+    if !MULTI.load(Ordering::Relaxed) {
+        return;
+    }
+    let me = cpu_index();
+    let mut asked = [0u64; MAX_CPUS];
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        for (c, cpu) in PERCPU.iter().enumerate() {
+            if c != me && cpu.p4.load(Ordering::SeqCst) != 0 {
+                asked[c] = cpu.flush_req.fetch_add(1, Ordering::AcqRel) + 1;
+                send_ipi(cpu.apic_id.load(Ordering::Relaxed) as u8, 0x4000 | TLB_VECTOR as u32);
+            }
+        }
+    });
+    SHOOTDOWNS.fetch_add(1, Ordering::Relaxed);
+    for (c, cpu) in PERCPU.iter().enumerate() {
+        if asked[c] == 0 {
+            continue;
+        }
+        // Until it has flushed, or switched address spaces (which flushes:
+        // module pages aren't global).
+        let p4 = cpu.p4.load(Ordering::SeqCst);
+        while cpu.flush_done.load(Ordering::Acquire) < asked[c] && cpu.p4.load(Ordering::SeqCst) == p4 {
+            core::hint::spin_loop();
+        }
+    }
+}
+
 /// Let the big kernel lock go (if this core has it).
 pub fn unlock_kernel() {
     let me = cpu_index() + 1;

@@ -38,7 +38,7 @@ const BUS_INPUT_DIR: Ino = 22;
 const INPUT_DEVICES: Ino = 23;
 /// System files: (name, inode).
 const SYSTEM: &[(&str, Ino)] =
-    &[("cmdline", 11), ("cpuinfo", 3), ("diskstats", 17), ("filesystems", 24), ("kmsg", 9), ("loadavg", 4), ("meminfo", 5), ("mounts", 6), ("sound", 12), ("stat", 10), ("uptime", 7), ("version", 8)];
+    &[("cmdline", 11), ("cpuinfo", 3), ("diskstats", 17), ("filesystems", 24), ("kmsg", 9), ("loadavg", 4), ("meminfo", 5), ("modules", 25), ("mounts", 6), ("sound", 12), ("stat", 10), ("uptime", 7), ("version", 8)];
 
 // Files in /proc/PID: (name, number).
 const P_DIR: u64 = 0;
@@ -140,8 +140,17 @@ impl ProcFs {
             17 => diskstats(),
             FILE_NR => file_nr(),
             INPUT_DEVICES => crate::evdev::proc_devices(),
+            // Loaded modules (lsmod).
+            25 => crate::module::proc_modules(),
             // The filesystems the kernel has ("nodev": no disk under it).
-            24 => String::from("nodev\tsysfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\ttmpfs\nnodev\tmemfs\nnodev\t9p\n\text2\n\txfs\n"),
+            24 => {
+                // (Disk filesystems modules added too: xfs once loaded.)
+                let mut s = String::from("nodev\tsysfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\ttmpfs\nnodev\tmemfs\nnodev\t9p\nnodev\tinitramfs\n\text2\n");
+                for t in crate::mounts::filesystem_types() {
+                    s += &alloc::format!("\t{}\n", t);
+                }
+                s
+            }
             16 => net_route(),
             _ => return Err(EINVAL),
         })

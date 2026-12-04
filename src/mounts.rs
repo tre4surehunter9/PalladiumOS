@@ -527,3 +527,54 @@ pub fn sync_all() {
 pub fn is_dir(abs: &str) -> bool {
     stat(abs).is_ok_and(|(_, m)| m.kind == FileType::Dir)
 }
+
+// ---- Filesystem types (built in, or added by modules) ----------------------
+
+/// Mount a disk with a filesystem type: the disk in, the filesystem out.
+pub type MountFn = fn(Box<dyn crate::block::BlockDevice>, bool) -> FsResult<Box<dyn FileSystem>>;
+
+struct FsType {
+    name: String,
+    mount: MountFn,
+    /// The module that registered it (None: built in).
+    module: Option<String>,
+}
+
+static FS_TYPES: Mutex<Vec<FsType>> = Mutex::new(Vec::new());
+
+/// Add a disk filesystem type (`mount -t NAME`): a module's init calls it.
+pub fn register_filesystem(name: &str, mount: MountFn) -> FsResult<()> {
+    let mut types = FS_TYPES.lock();
+    if types.iter().any(|t| t.name == name) {
+        return Err(EEXIST);
+    }
+    types.push(FsType { name: name.to_string(), mount, module: crate::module::loading() });
+    Ok(())
+}
+
+/// Take a filesystem type away again (a module's exit).
+pub fn unregister_filesystem(name: &str) {
+    FS_TYPES.lock().retain(|t| t.name != name);
+}
+
+/// How to mount filesystem type `name`, if there is one.
+pub fn filesystem_type(name: &str) -> Option<MountFn> {
+    FS_TYPES.lock().iter().find(|t| t.name == name).map(|t| t.mount)
+}
+
+/// The registered disk filesystem types (for /proc/filesystems).
+pub fn filesystem_types() -> Vec<String> {
+    FS_TYPES.lock().iter().map(|t| t.name.clone()).collect()
+}
+
+/// How many mounts use filesystems module `module` registered.
+pub fn module_users(module: &str) -> usize {
+    let names: Vec<String> =
+        FS_TYPES.lock().iter().filter(|t| t.module.as_deref() == Some(module)).map(|t| t.name.clone()).collect();
+    MOUNT_LIST.lock().iter().filter(|(_, n)| names.iter().any(|x| x == n)).count()
+}
+
+/// Forget whatever module `module` registered (it's being unloaded).
+pub fn forget_module(module: &str) {
+    FS_TYPES.lock().retain(|t| t.module.as_deref() != Some(module));
+}

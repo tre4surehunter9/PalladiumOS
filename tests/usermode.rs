@@ -48,6 +48,7 @@ fn main(boot_info: &'static mut BootInfo) -> ! {
     let _ = palladiumos::virtio_rng::init();
     let _ = palladiumos::virtio_input::init();
     let _ = palladiumos::block::mount_host();
+    let _ = palladiumos::initramfs::from_boot_info(boot_info);
     palladiumos::net::init(); // loopback, and eth0 if QEMU has a card
     palladiumos::programs::install();
     // (After /bin is there: it links /bin/bash to /usr/bin/bash.)
@@ -2886,6 +2887,14 @@ fn xfs_disks_mount_and_read() {
     let status = sh("busybox mount -t xfs /dev/vdd /mnt/xfs 2> /tmp/xm");
     assert_eq!(status, 0, "mount: {}", file("/tmp/xm"));
     assert_eq!(file("/mnt/xfs/hello.txt"), "hello from xfs\n");
+    // XFS is a module (xfs.ko, in the initramfs): mounting loaded it, and
+    // it can't be unloaded while a disk is mounted with it.
+    assert_eq!(sh("cat /proc/modules > /tmp/xmod"), 0);
+    assert!(file("/tmp/xmod").starts_with("xfs "), "/proc/modules: {:?}", file("/tmp/xmod"));
+    // (BusyBox's rmmod says why but exits 0: what's loaded is what counts.)
+    assert_eq!(sh("busybox rmmod xfs 2> /tmp/xrm; cat /proc/modules > /tmp/xmod"), 0);
+    assert!(file("/tmp/xmod").starts_with("xfs ") && file("/tmp/xmod").contains(" 1 - Live"), "still loaded, used once: {:?}", file("/tmp/xmod"));
+    assert!(file("/tmp/xrm").contains("busy"), "rmmod: {:?}", file("/tmp/xrm"));
     // The big file, all of it.
     let big = filesystem::read_bytes("/mnt/xfs/big.bin").expect("big.bin");
     let want: Vec<u8> = (0..40000).flat_map(|i| alloc::format!("{:08} line of the big file\n", i).into_bytes()).collect();
@@ -2944,6 +2953,22 @@ fn xfs_disks_mount_and_read() {
     }
     let after = frames_in_use();
     assert!(after <= before + 10, "mounting and unmounting 5 times kept {} pages", after.saturating_sub(before));
+    // Unloaded once nothing's mounted, and its memory given back; loaded
+    // again by insmod and modprobe; a file that isn't a module refused.
+    assert_eq!(sh("busybox rmmod xfs && cat /proc/modules > /tmp/xmod"), 0);
+    assert_eq!(file("/tmp/xmod"), "", "unloaded");
+    let before = frames_in_use();
+    for _ in 0..3 {
+        assert_eq!(sh("busybox insmod /lib/modules/*/xfs.ko && busybox rmmod xfs"), 0);
+    }
+    assert!(frames_in_use() <= before + 4, "loading and unloading kept {} pages", frames_in_use().saturating_sub(before));
+    assert_eq!(sh("busybox modprobe xfs && grep -q '^xfs ' /proc/modules && busybox rmmod xfs"), 0);
+    assert_eq!(sh("cp /lib/modules/*/xfs.ko /tmp/bad.ko && printf JUNK | busybox dd of=/tmp/bad.ko conv=notrunc 2> /dev/null"), 0);
+    assert_ne!(sh("busybox insmod /tmp/bad.ko 2> /dev/null"), 0, "not a module");
+    setup_users();
+    assert_ne!(sh("su user -c 'busybox insmod /lib/modules/*/xfs.ko' 2> /dev/null"), 0, "only root");
+    assert_eq!(sh("cat /proc/modules > /tmp/xmod"), 0);
+    assert_eq!(file("/tmp/xmod"), "");
     assert!(only_kernel_left(), "{:?}", process::list());
 }
 

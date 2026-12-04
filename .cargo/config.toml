@@ -11,7 +11,8 @@ runner = "target/runner/release/palladium-runner"
 # The kernel (and the test kernels) live in the top 2 GiB: the "kernel"
 # code model. (The userland uses the same target, but build.rs gives it
 # its own flags through CARGO_ENCODED_RUSTFLAGS, which take precedence.)
-rustflags = ["-Ccode-model=kernel", "-Crelocation-model=static", "-Clink-arg=--image-base=0xffffffff80000000"]
+# --build-id: the ID loadable modules are checked against (src/module.rs).
+rustflags = ["-Ccode-model=kernel", "-Crelocation-model=static", "-Clink-arg=--image-base=0xffffffff80000000", "-Clink-arg=--build-id=sha1"]
 
 [env]
 RUST_TARGET_PATH = { value = ".", relative = true }

@@ -18,6 +18,12 @@
 //! Writing isn't there: XFS changes go through its journal (the log), which
 //! this doesn't implement. Everything that would write answers EROFS.
 //! All numbers on the disk are big-endian.
+//!
+//! A loadable module (xfs.ko, in /lib/modules/VERSION): mounting an XFS
+//! disk loads it, or `modprobe xfs`; `rmmod xfs` once nothing's mounted.
+#![no_std]
+
+extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -25,9 +31,9 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::block::BlockDevice;
-use crate::mounts::{FileSystem, FileType, FsResult, FsStats, Ino, Meta};
-use crate::syscall::{EINVAL, EIO, ENOENT, ENOTDIR, EROFS};
+use palladiumos::block::BlockDevice;
+use palladiumos::mounts::{FileSystem, FileType, FsResult, FsStats, Ino, Meta};
+use palladiumos::syscall::{EINVAL, EIO, ENOENT, ENOTDIR, EROFS};
 
 const XFS_SB_MAGIC: u32 = 0x5846_5342; // "XFSB"
 const XFS_DINODE_MAGIC: u16 = 0x494e; // "IN"
@@ -462,7 +468,7 @@ impl FileSystem for Xfs {
     fn read(&mut self, ino: Ino, offset: u64, buf: &mut [u8]) -> FsResult<usize> {
         let inode = self.inode(ino)?;
         if inode.kind() == FileType::Dir {
-            return Err(crate::syscall::EISDIR);
+            return Err(palladiumos::syscall::EISDIR);
         }
         self.read_data(&inode, offset, buf)
     }
@@ -531,4 +537,29 @@ impl FileSystem for Xfs {
             free_files: self.sb.ifree,
         }
     }
+}
+
+// ---- The module ------------------------------------------------------------
+
+palladiumos::module! {
+    name: "xfs",
+    description: "XFS filesystem (read-only)",
+    license: "MIT",
+    init: init,
+    exit: exit,
+}
+
+fn mount(dev: Box<dyn BlockDevice>, _read_only: bool) -> FsResult<Box<dyn FileSystem>> {
+    match Xfs::mount(dev) {
+        Ok(x) => Ok(Box::new(x)),
+        Err(_) => Err(EINVAL),
+    }
+}
+
+fn init() -> Result<(), i64> {
+    palladiumos::mounts::register_filesystem("xfs", mount)
+}
+
+fn exit() {
+    palladiumos::mounts::unregister_filesystem("xfs");
 }

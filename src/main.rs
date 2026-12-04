@@ -164,6 +164,11 @@ extern crate alloc;
             boot_ok!("Found a sound card: {} (/dev/dsp, /dev/mixer)", card);
         }
         mount_filesystems();
+        // The initramfs (the bootloader's ramdisk): the kernel's modules.
+        match palladiumos::initramfs::from_boot_info(boot_info) {
+            Some(n) => boot_ok!("Mounted the initramfs at /lib/modules ({} files: the kernel's modules)", n),
+            None => palladiumos::boot_warn!("No initramfs: no kernel modules (XFS disks can't be mounted)"),
+        }
         start_network();
         let (count, bytes) = palladiumos::programs::install();
         boot_ok!("Installed {} programs in /bin ({} KiB)", count, bytes / 1024);

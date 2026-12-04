@@ -24,6 +24,8 @@
 //! success by writing 0x10 to the isa-debug-exit port, which QEMU turns into
 //! exit status 33.
 
+mod modules;
+
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 use std::time::{Duration, Instant};
@@ -110,10 +112,20 @@ fn make_image(kernel: &Path, out: &Path, uefi: bool) {
     // and debug info would make that slow and use up memory.
     let stripped = PathBuf::from(format!("{}.stripped", kernel.display()));
     let source = if strip(kernel, &stripped) { stripped.as_path() } else { kernel };
+    // The kernel's modules, built for it, in the initramfs (its ramdisk).
+    let ramdisk = modules::initramfs_for(kernel, &repo_root(kernel));
     let made = if uefi {
-        bootloader::UefiBoot::new(source).create_disk_image(out)
+        let mut b = bootloader::UefiBoot::new(source);
+        if let Some(r) = &ramdisk {
+            b.set_ramdisk(r);
+        }
+        b.create_disk_image(out)
     } else {
-        bootloader::BiosBoot::new(source).create_disk_image(out)
+        let mut b = bootloader::BiosBoot::new(source);
+        if let Some(r) = &ramdisk {
+            b.set_ramdisk(r);
+        }
+        b.create_disk_image(out)
     };
     if let Err(e) = made {
         eprintln!("palladium-runner: can't make a disk image from {}: {e}", kernel.display());
@@ -132,7 +144,11 @@ fn make_usb_image(kernel: &Path, out: &Path) -> Result<(), String> {
     let source = if strip(kernel, &stripped) { stripped.clone() } else { kernel.to_path_buf() };
 
     let esp = work.join("esp.img");
-    bootloader::DiskImageBuilder::new(source)
+    let mut builder = bootloader::DiskImageBuilder::new(source);
+    if let Some(r) = modules::initramfs_for(kernel, &repo_root(kernel)) {
+        builder.set_ramdisk(r);
+    }
+    builder
         .create_uefi_fat_partition(&esp)
         .map_err(|e| format!("boot partition: {e}"))?;
     let data = work.join("data.img");

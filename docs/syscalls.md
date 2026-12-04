@@ -95,7 +95,8 @@ PalladiumOS uses the Linux x86_64 syscall ABI (`rax` = number, arguments in `rdi
 | 158 | arch_prctl | FS/GS base (thread-local storage) |
 | 161 | chroot | yes (root only; paths, symlinks, `..` and the program interpreter stay inside) |
 | 162 | sync | yes |
-| 165 / 166 | mount, umount2 | `proc`, `devtmpfs` and `tmpfs`, and disks by name (`/dev/vda`..., `/dev/sda`..., `/dev/hda`...) with `xfs` (read-only) or `ext2` (root only; the kernel mounts its own disks at boot) |
+| 165 / 166 | mount, umount2 | `proc`, `devtmpfs` and `tmpfs`, and disks by name (`/dev/vda`..., `/dev/sda`..., `/dev/hda`...) with `ext2`, or a type a module adds (`xfs`, read-only: its module is loaded if needed) (root only; the kernel mounts its own disks at boot) |
+| 175 / 313 / 176 | init_module, finit_module, delete_module | loadable kernel modules (root only; see [Kernel Modules](modules.md)) |
 | 133 / 259 | mknod, mknodat | named pipes (`S_IFIFO`: mkfifo), files and sockets' names; not device files (`EPERM`: `/dev` has every device). Sockets' names and named pipes can be made in `/dev` too (syslogd's `/dev/log`), in memory |
 | 169 | reboot | yes (restart, power off, halt; syncs first) |
 | 170 | sethostname | root; `/etc/hostname` is read at boot |
