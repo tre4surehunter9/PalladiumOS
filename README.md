@@ -9,17 +9,18 @@ A hobby operating system written in Rust (formerly FrostDOS) that runs real Linu
 
 ## Try it
 
-**From a release**: download `palladium.img.gz` from the [latest release](https://github.com/tre4surehunter9/PalladiumOS/releases/latest) and unpack it (`gunzip palladium.img.gz`). Then boot it with UEFI firmware (OVMF):
+**From a release**: download `bootimage-palladiumos.bin` and `usr.img` (the system disk) from the [latest release](https://github.com/tre4surehunter9/PalladiumOS/releases/latest), then:
 
 ```sh
-qemu-system-x86_64 -m 1G -smp 4 -machine q35 -bios /usr/share/edk2/x64/OVMF.4m.fd \
+qemu-system-x86_64 -m 1G -smp 4 \
   -vga none -device virtio-vga,edid=on,xres=1280,yres=720 \
-  -drive format=raw,file=palladium.img \
+  -drive format=raw,file=bootimage-palladiumos.bin \
+  -drive format=raw,file=usr.img,index=2,media=disk \
   -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net0 \
   -device virtio-keyboard-pci -device virtio-tablet-pci
 ```
 
-Add `-enable-kvm -cpu host` if your machine has KVM: it's much faster. The release notes have the other images and the full commands.
+Add `-enable-kvm -cpu host -machine q35` if your machine has KVM: it's much faster. The release notes have the full commands (UEFI, sound, the Alpine disk, keeping your files on a disk).
 
 **From source**: install Rust with [rustup](https://rustup.rs), QEMU and e2fsprogs, then:
 
