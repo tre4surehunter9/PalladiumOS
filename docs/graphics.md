@@ -25,7 +25,7 @@ startx evilwm       # or the X server and the programs you name
 * `wish`: Tcl/Tk 8.6, for programs with windows (`wish /usr/lib/tk8.6/demos/widget` is Tk's tour of what it can do); `tclsh` for Tcl alone.
 * Games (Start, Programs, Games): DOS games in DOSBox (`wordlos`, `floppybird`, `dosbox`), NES games (`nes`: Nova the Squirrel, Thwaite, Concentration Room), `xmahjongg`, `doom` (DOOM, the original game's source made portable, with Freedoom's free levels), `xboard` (chess against Fairy-Max), `xjewel`, and on the desktop `xsnow` and `xroach`.
 * `xfm`: a file manager (folder windows with icons, drag and drop, an applications window).
-* `vim`: Vim 9.2 with syntax colouring, in a terminal (no GUI: Vim dropped its Athena one).
+* `vim`: Vim 9.2 with syntax coloring, in a terminal (no GUI: Vim dropped its Athena one).
 * `xterm`, X's own terminal (with a terminfo database for full-screen programs), besides rxvt.
 * rxvt runs the PalladiumOS shell. Its programs work as anywhere else (`rxvt -e busybox top` runs one in a window of its own).
 * **OpenGL**: Mesa 26.2 draws in software (softpipe, its renderer that needs no LLVM: OpenGL 3.3, GLSL 3.30) and shows the result with plain X calls (Mesa's "xlib" GLX), so it needs no GLX extension or graphics card driver. `glxgears` (about 100 frames a second under KVM, with X's shared memory images) and `glxinfo`; programs link `target/ports/mesa/lib/libGL.a` (with its headers in `target/ports/mesa/include`).

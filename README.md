@@ -89,7 +89,7 @@ Log in as <code>root</code>; there's no password until you set one with <code>pa
   <tr><td><a href="docs/sound.md">Sound</a></td><td>The OSS interface (<code>/dev/dsp</code>), the virtio and AC'97 sound cards, and the music players.</td></tr>
   <tr><td><a href="docs/alpine.md">Alpine Linux</a></td><td><code>alpine</code> installs a real Alpine root filesystem, where <code>apk add</code> gets packages such as Node.js, Apache and MariaDB.</td></tr>
   <tr><td><a href="docs/syscalls.md">System calls</a></td><td>Every Linux system call PalladiumOS implements, and how completely.</td></tr>
-  <tr><td><a href="docs/third-party.md">Third-party software</a></td><td>What's included in the release images, with versions, licences and exact sources.</td></tr>
+  <tr><td><a href="docs/third-party.md">Third-party software</a></td><td>What's included in the release images, with versions, licenses and exact sources.</td></tr>
 </table>
 
 <h2 id="how-ai-was-used">How AI was used</h2>
