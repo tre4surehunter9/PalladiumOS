@@ -14,7 +14,9 @@ apk upgrade                # update what's installed
 apk info                   # what's installed
 ```
 
-Installing and removing needs root. Packages install into `/usr`, the system disk (`usr.img`), which is writable for this. apk's settings and its list of what's installed live there too (`/etc/apk` and `/lib/apk` are links to `/usr/etc/apk` and `/usr/lib/apk`), so they stay with the files they describe. Upgrade with `apk upgrade` rather than replacing `usr.img`: a new `usr.img` would bring a fresh system without the packages you added.
+Installing and removing needs root. Any package can be removed on its own (`apk del htop`) unless another installed package needs it: apk says which. The groups below are shortcuts for installing many at once; `apk del palladium-x11` removes what that group installed.
+
+(On 0.8.3's system disk, apk's list of what you asked for, `/etc/apk/world`, has the group `palladium-desktop` instead of its packages, which keeps every one of them installed. To list them one by one instead, without changing what's installed: `apk add $(apk info -R palladium-desktop | tail -n +2) && apk del palladium-desktop`.) Packages install into `/usr`, the system disk (`usr.img`), which is writable for this. apk's settings and its list of what's installed live there too (`/etc/apk` and `/lib/apk` are links to `/usr/etc/apk` and `/usr/lib/apk`), so they stay with the files they describe. Upgrade with `apk upgrade` rather than replacing `usr.img`: a new `usr.img` would bring a fresh system without the packages you added.
 
 ### What there is
 Each port (see [Ported Software](ports.md)) is a package of its own, named after it (`python`, `git`, `labwc`, `pcmanfm`...), plus two groups:

@@ -297,11 +297,13 @@ def main():
     # The groups: packages with nothing but dependencies.
     empty = os.path.join(roots, ".empty")
     os.makedirs(empty, exist_ok=True)
+    group_members = {}
     for name, sec in groups.items():
         members = sec.get("packages", "").split()
         if "*" in members:
             members = [p for p in files if p not in grouped]
         members = [p for p in members if p in files]
+        group_members[name] = members
         digest = hashlib.sha256(" ".join(sorted(members)).encode()).hexdigest()
         mkpkg(name, next_version(name, digest), empty, sec.get("description", name), "MIT", members, name)
 
@@ -320,11 +322,16 @@ def main():
     for so, users in sorted(unresolved.items()):
         if so not in ("ld-linux-x86-64.so.2", "libm.so.6"):
             print(f"  (no package provides {so}, needed by {' '.join(sorted(users))})")
+    # The system disks get a group's packages by name, not the group: apk's
+    # world (/etc/apk/world) lists each, so `apk del htop` just removes
+    # htop (a group in the world would keep every one of its packages).
+    def members(*names):
+        return sorted({p for n in names for p in group_members[n]})
     if usr_img:
-        make_usr_img(["palladium-desktop"], os.path.join(OUT, "usr.img"), 1024)
+        make_usr_img(members("palladium-desktop"), os.path.join(OUT, "usr.img"), 1024)
     if dev_img:
         # Everything (the tests use the X11 desktop too, and their own files).
-        make_usr_img(sorted(groups), os.path.join(OUT, "dev-usr.img"), 256)
+        make_usr_img(members(*groups), os.path.join(OUT, "dev-usr.img"), 256)
 
 
 def make_usr_img(packages, img, room_mib):
@@ -376,7 +383,7 @@ def make_usr_img(packages, img, room_mib):
         f.write("sif / uid 0\nsif / gid 0\n")
     subprocess.run(["debugfs", "-w", "-f", cmds, img], capture_output=True, check=True)
     shutil.rmtree(root, ignore_errors=True)
-    print(f"{img}: {os.path.getsize(img) // (1 << 20)} MiB, {' '.join(packages)} installed")
+    print(f"{img}: {os.path.getsize(img) // (1 << 20)} MiB, {len(packages)} packages installed")
 
 
 if __name__ == "__main__":
