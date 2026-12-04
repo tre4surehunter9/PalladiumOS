@@ -3,7 +3,7 @@
 [Back to the README](../README.md)
 
 ## Sound
-PalladiumOS plays sound through a virtio sound card (QEMU's `-device virtio-sound-pci`, which `cargo run` adds, played through your computer's sound system) or an AC'97 one (Intel's ICH audio, QEMU's `-device AC97`; `PALLADIUM_SOUND=ac97 cargo run`), with the interface Linux programs used before ALSA, OSS:
+PalladiumOS plays sound through a virtio sound card (QEMU's `-device virtio-sound-pci`, which `cargo run` adds, played through your computer's sound system) or an AC'97 one (Intel's ICH audio, QEMU's `-device AC97`; `PALLADIUM_SOUND=ac97 cargo run`; `PALLADIUM_SOUND=silent` keeps the card but sends its sound nowhere), with the interface Linux programs used before ALSA, OSS:
 * `/dev/dsp`: write samples to play them: 8-bit (unsigned or signed), 16-bit or 32-bit (played as its top 16 bits), mono or stereo, 8000 to 48000 Hz (the card plays any rate). The usual ioctls: `SNDCTL_DSP_SPEED`, `SETFMT`, `CHANNELS`, `SETFRAGMENT` (how much is buffered: latency), `GETOSPACE`, `GETODELAY`, `GETOPTR`, `SYNC`, `RESET`, `NONBLOCK`... A write waits while the card's buffers are full (or says `EAGAIN`, non-blocking), and `poll` says when there's room. One program at a time.
 * `/dev/mixer`: the master and PCM volumes (`SOUND_MIXER_READ_VOLUME`, `WRITE_VOLUME`, `PCM`...).
 * `/proc/sound`: the card and what it's playing.

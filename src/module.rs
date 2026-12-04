@@ -68,8 +68,8 @@ pub const fn alias_bytes<const N: usize>(s: &str) -> [u8; N] {
 
 /// Declare a module: its name, a description, its license, its init and
 /// exit functions, and (a driver) the devices it drives, as aliases:
-/// "pci:vVVVVdDDDD" (a PCI vendor and device ID, hex) or "virtio:dTTTTTTTT"
-/// (a virtio device type). The kernel loads it at boot when it finds one
+/// "pci:vVVVVdDDDD" (a PCI vendor and device ID, hex), "pci:cCCSS" (a PCI
+/// class and subclass) or "virtio:dTTTTTTTT" (a virtio device type). The kernel loads it at boot when it finds one
 /// (`coldplug`: modules.alias, which the runner makes from these).
 #[macro_export]
 macro_rules! module {
@@ -107,31 +107,57 @@ macro_rules! module {
 /// Kernel functions modules use that the kernel itself may never call (the
 /// linker would drop those): Linux's EXPORT_SYMBOL. Modpost says when a
 /// module needs one that isn't here.
-struct Exports(#[allow(dead_code)] [*const (); 18]);
+struct Exports(#[allow(dead_code)] &'static [*const ()]);
 unsafe impl Sync for Exports {}
 
-static EXPORTS: Exports = Exports([
-    crate::mounts::register_filesystem as *const (),
-    crate::mounts::unregister_filesystem as *const (),
-    palladium_rust_alloc_zeroed as *const (),
-    request_firmware as *const (),
-    crate::random::register_source as *const (),
-    crate::random::unregister_source as *const (),
-    crate::virtio::free_dma_page as *const (),
-    // virtio, for driver modules (virtio_rng): all of what they use (any
-    // kernel, test kernels too, must keep it)
-    crate::virtio::find as *const (),
-    crate::virtio::dma_page as *const (),
-    crate::virtio::Device::new as *const (),
-    crate::virtio::Device::no_interrupts as *const (),
-    crate::virtio::Device::queue as *const (),
-    crate::virtio::Device::start as *const (),
-    crate::virtio::Device::reset as *const (),
-    crate::virtio::Queue::submit as *const (),
-    crate::virtio::Queue::kick as *const (),
-    crate::virtio::Queue::take_used as *const (),
-    crate::virtio::Queue::free_pages as *const (),
-]);
+macro_rules! exports {
+    ($($f:path),* $(,)?) => {
+        static EXPORTS: Exports = Exports(&[$($f as *const ()),*]);
+    };
+}
+
+exports![
+    // filesystems
+    crate::mounts::register_filesystem,
+    crate::mounts::unregister_filesystem,
+    // memory
+    palladium_rust_alloc_zeroed,
+    crate::memory::phys_ptr,
+    crate::memory::phys_to_virt,
+    crate::memory::zero_frame,
+    crate::memory::BootInfoFrameAllocator::allocate_contiguous,
+    crate::memory::BootInfoFrameAllocator::release,
+    // firmware, randomness, sound
+    request_firmware,
+    crate::random::register_source,
+    crate::random::unregister_source,
+    crate::sound::register_card,
+    crate::sound::unregister_card,
+    // PCI
+    crate::net::pci::scan,
+    crate::net::pci::PciDevice::bar,
+    crate::net::pci::PciDevice::enable,
+    // virtio, for driver modules: all of what they use (any kernel, test
+    // kernels too, must keep it)
+    crate::virtio::find,
+    crate::virtio::dma_page,
+    crate::virtio::free_dma_page,
+    crate::virtio::Device::new,
+    crate::virtio::Device::no_interrupts,
+    crate::virtio::Device::queue,
+    crate::virtio::Device::start,
+    crate::virtio::Device::reset,
+    crate::virtio::Device::config32,
+    crate::virtio::Queue::size,
+    crate::virtio::Queue::submit,
+    crate::virtio::Queue::submit_chain,
+    crate::virtio::Queue::request_chain,
+    crate::virtio::Queue::scratch,
+    crate::virtio::Queue::kick,
+    crate::virtio::Queue::take_used,
+    crate::virtio::Queue::free_pages,
+];
+
 
 /// The allocator's zeroed allocation (vec![0; n]), under a name modpost
 /// gives modules for it: the compiler's own entry point for it isn't kept
@@ -301,7 +327,7 @@ pub fn is_loaded(name: &str) -> bool {
 pub fn proc_modules() -> String {
     let mut out = String::new();
     for m in MODULES.lock().iter() {
-        let users = crate::mounts::module_users(&m.name);
+        let users = users(&m.name);
         out += &format!("{} {} {} - Live {:#x}\n", m.name, m.pages * 4096, users, m.start);
     }
     out
@@ -566,7 +592,7 @@ pub fn load(image: &[u8]) -> Result<(), i64> {
 /// Unload the module `name` (it must not be in use).
 pub fn unload(name: &str) -> Result<(), i64> {
     let i = MODULES.lock().iter().position(|m| m.name == name).ok_or(ENOENT)?;
-    if crate::mounts::module_users(name) > 0 {
+    if users(name) > 0 {
         return Err(EBUSY);
     }
     let m = MODULES.lock().remove(i);
@@ -581,6 +607,13 @@ pub fn unload(name: &str) -> Result<(), i64> {
 fn forget(name: &str) {
     crate::mounts::forget_module(name);
     crate::random::forget_module(name);
+    crate::sound::forget_module(name);
+}
+
+/// How many things use module `name` (mounts of its filesystems, its
+/// sound card open): it can't be unloaded while any do.
+fn users(name: &str) -> usize {
+    crate::mounts::module_users(name) + crate::sound::module_users(name)
 }
 
 /// Where module NAME's file is: /lib/modules/VERSION/NAME.ko.
@@ -611,10 +644,11 @@ pub fn request(name: &str) -> bool {
 
 // ---- Drivers: loaded for the devices found (coldplug) ------------------------
 
-/// The aliases a PCI device answers to: "pci:vVVVVdDDDD", and a virtio
-/// device's "virtio:dTTTTTTTT".
+/// The aliases a PCI device answers to: "pci:vVVVVdDDDD" (its IDs),
+/// "pci:cCCSS" (its class and subclass), and a virtio device's
+/// "virtio:dTTTTTTTT".
 fn aliases_of(d: &crate::net::pci::PciDevice) -> Vec<String> {
-    let mut out = vec![format!("pci:v{:04X}d{:04X}", d.vendor, d.device)];
+    let mut out = vec![format!("pci:v{:04X}d{:04X}", d.vendor, d.device), format!("pci:c{:02X}{:02X}", d.class, d.subclass)];
     if let Some(kind) = crate::virtio::device_type(d) {
         out.push(format!("virtio:d{:08X}", kind));
     }

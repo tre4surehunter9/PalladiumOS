@@ -63,7 +63,6 @@ fn main(boot_info: &'static mut BootInfo) -> ! {
     palladiumos::mounts::mount("/dev", alloc::boxed::Box::new(palladiumos::devfs::DevFs));
     palladiumos::block::mount_shm();
     palladiumos::mouse::init();
-    palladiumos::sound::init(); // QEMU's AC'97, sound going nowhere
 
     test_main();
     palladiumos::hlt_loop();
@@ -3221,6 +3220,20 @@ fn sound_card_plays() {
     let status = sh("test_sound > /tmp/snd.out 2>&1");
     assert_eq!(status, 0, "{}", file("/tmp/snd.out"));
     assert!(file("/tmp/snd.out").contains("all checks passed"), "{}", file("/tmp/snd.out"));
+    // Its driver is a module (snd_ac97), loaded at boot for the card: not
+    // unloaded while /dev/dsp is open; unloaded and loaded again without
+    // keeping memory, and the card plays after.
+    assert_eq!(sh("cat /proc/modules > /tmp/sndmod"), 0);
+    assert!(file("/tmp/sndmod").contains("snd_ac97 "), "{}", file("/tmp/sndmod"));
+    assert_eq!(sh("busybox sleep 1 > /dev/dsp & busybox sleep 0.3; busybox rmmod snd_ac97 2> /tmp/sndrm; wait; cat /proc/modules > /tmp/sndmod"), 0);
+    assert!(file("/tmp/sndmod").contains("snd_ac97 ") && file("/tmp/sndrm").contains("busy"), "{} / {}", file("/tmp/sndmod"), file("/tmp/sndrm"));
+    let before = frames_in_use();
+    for _ in 0..3 {
+        assert_eq!(sh("busybox rmmod snd_ac97 && busybox modprobe snd_ac97"), 0);
+    }
+    assert!(frames_in_use() <= before + 4, "rmmod/modprobe kept {} pages", frames_in_use().saturating_sub(before));
+    assert!(palladiumos::sound::present());
+    assert_eq!(sh("test_sound > /tmp/snd.out 2>&1"), 0, "{}", file("/tmp/snd.out"));
     assert!(only_kernel_left());
 }
 

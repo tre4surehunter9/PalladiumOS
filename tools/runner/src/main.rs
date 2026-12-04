@@ -299,10 +299,16 @@ fn display_args(extra: &[String]) -> Vec<String> {
         args.push(format!("name=opt/palladium/resolution,string={}x{}", w, h));
     }
     // The sound card, played through this machine's sound system: virtio
-    // sound, or AC'97 with PALLADIUM_SOUND=ac97.
-    let ac97 = std::env::var("PALLADIUM_SOUND").is_ok_and(|v| v.eq_ignore_ascii_case("ac97"));
-    args.push("-device".to_string());
-    args.push(if ac97 { "AC97" } else { "virtio-sound-pci" }.to_string());
+    // sound, or AC'97 with PALLADIUM_SOUND=ac97; PALLADIUM_SOUND=silent
+    // (or silent-ac97): the card, its sound going nowhere.
+    let sound = std::env::var("PALLADIUM_SOUND").unwrap_or_default().to_ascii_lowercase();
+    let card = if sound.contains("ac97") { "AC97" } else { "virtio-sound-pci" };
+    if sound.starts_with("silent") {
+        args.extend(["-audiodev".to_string(), "none,id=silent".to_string()]);
+        args.extend(["-device".to_string(), format!("{card},audiodev=silent")]);
+    } else {
+        args.extend(["-device".to_string(), card.to_string()]);
+    }
     let chose_display = extra.iter().any(|a| matches!(a.as_str(), "-display" | "-nographic" | "-vnc" | "-spice" | "-sdl" | "-curses"));
     if !chose_display && gtk_display() {
         args.push("-display".to_string());

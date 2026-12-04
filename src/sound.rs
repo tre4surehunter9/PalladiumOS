@@ -1,17 +1,17 @@
 // Copyright (c) 2026 tre4surehunter9
-//! Sound: a driver for the AC'97 audio controller (Intel's ICH audio, QEMU's
-//! `-device AC97`), a virtio sound card (virtio_snd.rs: QEMU's
-//! virtio-sound-pci, used when there is one), and the OSS interface
-//! programs use: /dev/dsp (write samples) and /dev/mixer (volumes).
+//! Sound: the OSS interface programs use, /dev/dsp (write samples) and
+//! /dev/mixer (volumes), on a sound card a driver module registers
+//! (`SoundCard`: snd_ac97 for the AC'97 audio controller, QEMU's `-device
+//! AC97`; snd_virtio for virtio sound, QEMU's virtio-sound-pci). They're
+//! loaded at boot for the card there is (palladium-firmware).
 //!
-//! The controller plays from a ring of 32 buffers by DMA, each described in
-//! a buffer descriptor list (address, length). The driver fills buffer
-//! `tail`, hands it over by moving the "last valid index" to it, and the
-//! controller plays up to there and stops (and goes on when given more).
-//! The card always gets 16-bit stereo; programs may write 8- or 16-bit, mono
-//! or stereo, at any rate from 8000 to 48000 Hz: the codec's variable rate
-//! plays it at that rate (or, on a codec without it, the driver resamples
-//! to 48000 Hz). A write that finds the ring full waits for the card.
+//! Sound goes to the card through a ring of 32 buffers: this side fills
+//! buffer `tail` and hands it over, and the card plays them in order (and
+//! stops when it runs out, going on when given more). The card always gets
+//! 16-bit stereo; programs may write 8- or 16-bit, mono or stereo, at any
+//! rate from 8000 to 48000 Hz: the card plays it at that rate if it can
+//! (or it's resampled to 48000 Hz). A write that finds the ring full waits
+//! for the card.
 //!
 //! Not supported: recording, more than one program at once (/dev/dsp is
 //! busy while open), mmap of the buffer, Intel HD Audio (the later
@@ -19,39 +19,14 @@
 
 use alloc::sync::Arc;
 use spin::Mutex;
-use x86_64::instructions::port::Port;
 
-use crate::memory;
 use crate::syscall::{EAGAIN, EBUSY, EFAULT, EINTR, EINVAL, ENODEV, ENOTTY};
 
-const BUFS: usize = 32;
+/// Buffers in the ring.
+pub const BUFS: usize = 32;
 /// Bytes in one DMA buffer (one page): 1024 frames of 16-bit stereo.
-const BUF_BYTES: usize = 4096;
+pub const BUF_BYTES: usize = 4096;
 
-// The mixer (native audio mixer, BAR 0)
-const NAM_RESET: u16 = 0x00;
-const NAM_MASTER: u16 = 0x02;
-const NAM_HEADPHONE: u16 = 0x04;
-const NAM_PCM_OUT: u16 = 0x18;
-const NAM_EXT_ID: u16 = 0x28;
-const NAM_EXT_CTRL: u16 = 0x2A;
-const NAM_FRONT_RATE: u16 = 0x2C;
-// The bus master (native audio bus master, BAR 1): PCM out's box
-const PO_BDBAR: u16 = 0x10;
-const PO_CIV: u16 = 0x14;
-const PO_LVI: u16 = 0x15;
-const PO_SR: u16 = 0x16;
-const PO_PICB: u16 = 0x18;
-const PO_CR: u16 = 0x1B;
-const GLOB_CNT: u16 = 0x2C;
-const GLOB_STA: u16 = 0x30;
-
-const CR_RUN: u8 = 0x01;
-const CR_RESET: u8 = 0x02;
-const SR_HALTED: u16 = 0x01;
-/// Buffer descriptor flag, "buffer underrun policy": when the buffers run
-/// out, Intel's card sends zeros, QEMU's repeats the last sample.
-const BD_BUP: u16 = 1 << 14;
 /// Zero frames after a stream's end (see Dsp::drop): 64 at 48 kHz is 1.3 ms.
 const SILENT_TAIL_FRAMES: usize = 64;
 
@@ -62,119 +37,41 @@ pub const AFMT_S8: u32 = 0x40;
 /// 32-bit samples (played as their top 16 bits: the card's is 16-bit).
 pub const AFMT_S32_LE: u32 = 0x1000;
 
-struct Ac97 {
-    nam: u16,
-    nabm: u16,
-    bdl_phys: u64,
-    buf_phys: [u64; BUFS],
-    /// The codec plays any rate (variable rate audio); else always 48 kHz.
-    vra: bool,
-}
-
-impl Ac97 {
-    fn nam_read(&self, r: u16) -> u16 {
-        unsafe { Port::<u16>::new(self.nam + r).read() }
-    }
-    fn nam_write(&self, r: u16, v: u16) {
-        unsafe { Port::<u16>::new(self.nam + r).write(v) }
-    }
-    fn in8(&self, r: u16) -> u8 {
-        unsafe { Port::<u8>::new(self.nabm + r).read() }
-    }
-    fn out8(&self, r: u16, v: u8) {
-        unsafe { Port::<u8>::new(self.nabm + r).write(v) }
-    }
-    fn in16(&self, r: u16) -> u16 {
-        unsafe { Port::<u16>::new(self.nabm + r).read() }
-    }
-    fn in32(&self, r: u16) -> u32 {
-        unsafe { Port::<u32>::new(self.nabm + r).read() }
-    }
-    fn out32(&self, r: u16, v: u32) {
-        unsafe { Port::<u32>::new(self.nabm + r).write(v) }
-    }
-
-    fn buf(&self, i: usize) -> *mut u8 {
-        memory::phys_ptr(x86_64::PhysAddr::new(self.buf_phys[i]))
-    }
-
-    /// Buffer descriptor `i`: its length in samples (16-bit units).
-    fn set_bd(&self, i: usize, samples: u16) {
-        let bd = memory::phys_ptr(x86_64::PhysAddr::new(self.bdl_phys + 8 * i as u64));
-        unsafe {
-            core::ptr::write_volatile(bd as *mut u32, self.buf_phys[i] as u32);
-            core::ptr::write_volatile(bd.add(4) as *mut u16, samples);
-            core::ptr::write_volatile(bd.add(6) as *mut u16, BD_BUP);
-        }
-    }
-
-    /// Stop PCM out and reset its registers (the ring starts at 0 again).
-    fn reset_output(&self) {
-        self.out8(PO_CR, 0);
-        self.out8(PO_CR, CR_RESET);
-        for _ in 0..100_000 {
-            if self.in8(PO_CR) & CR_RESET == 0 {
-                break;
-            }
-        }
-        self.out32(PO_BDBAR, self.bdl_phys as u32);
-    }
-
-    /// The codec's playback rate: what it took (it may round).
-    fn set_rate(&self, rate: u32) -> u32 {
-        if !self.vra {
-            return 48000;
-        }
-        self.nam_write(NAM_FRONT_RATE, rate as u16);
-        match self.nam_read(NAM_FRONT_RATE) as u32 {
-            0 => rate,
-            r => r,
-        }
-    }
-}
-
-/// The sound card: AC'97, or a virtio one.
-enum Card {
-    Ac97(Ac97),
-    Virtio(crate::virtio_snd::VirtioSnd),
-}
-
-impl Card {
-    /// Buffer `i` of the ring (BUF_BYTES of 16-bit stereo samples).
-    fn buf(&self, i: usize) -> *mut u8 {
-        match self {
-            Card::Ac97(c) => c.buf(i),
-            Card::Virtio(v) => v.buf(i),
-        }
-    }
-
-    /// Stop playing and start the ring over.
-    fn reset_output(&mut self) {
-        match self {
-            Card::Ac97(c) => c.reset_output(),
-            Card::Virtio(v) => v.reset_output(),
-        }
-    }
-
-    /// The rate it plays at for `rate` (what it took).
-    fn set_rate(&mut self, rate: u32) -> u32 {
-        match self {
-            Card::Ac97(c) => c.set_rate(rate),
-            Card::Virtio(v) => v.set_rate(rate),
-        }
-    }
-
+/// A sound card's driver (a module: snd_ac97, snd_virtio). The OSS side
+/// (here) fills a ring of BUFS buffers of BUF_BYTES of 16-bit stereo
+/// samples and hands them over in turn; the card plays them in order.
+pub trait SoundCard: Send {
+    /// Its name ("AC'97 audio").
+    fn name(&self) -> &'static str;
     /// It plays rates other than 48000 itself.
-    fn any_rate(&self) -> bool {
-        match self {
-            Card::Ac97(c) => c.vra,
-            Card::Virtio(v) => v.any_rate(),
-        }
-    }
+    fn any_rate(&self) -> bool;
+    /// Buffer `i` of the ring.
+    fn buf(&self, i: usize) -> *mut u8;
+    /// Stop playing and start the ring over.
+    fn reset_output(&mut self);
+    /// The rate it plays at for `rate` (what it took).
+    fn set_rate(&mut self, rate: u32) -> u32;
+    /// Hand buffer `i` (`bytes` of samples) over; `running`: it's playing
+    /// already (else start it).
+    fn submit(&mut self, i: usize, bytes: usize, running: bool);
+    /// Buffers handed over and not yet played (with the one playing);
+    /// `tail`: the next buffer to be filled.
+    fn queued(&self, tail: usize) -> usize;
+    /// Bytes still to play in the buffer playing, if the card says.
+    fn left_in_current(&self) -> Option<usize>;
+    /// Set its volumes (OSS: left | right << 8, 0-100). False: it has none
+    /// (they're applied to the samples instead).
+    fn set_volume(&mut self, master: u32, pcm: u32) -> bool;
+    /// Its registers or state, for /proc/sound.
+    fn describe(&self) -> alloc::string::String;
+    /// Stop it and give its memory back (its driver is being unloaded).
+    fn shutdown(&mut self);
 }
 
 struct Sound {
-    card: Option<Card>,
+    card: Option<alloc::boxed::Box<dyn SoundCard>>,
+    /// The module whose card it is.
+    module: Option<alloc::string::String>,
     /// /dev/dsp is open (one program at a time).
     open: bool,
     /// The program's format: rate, channels (1 or 2), AFMT_*.
@@ -202,10 +99,13 @@ struct Sound {
     /// OSS volumes: left | right << 8, 0-100.
     volume: u32,
     pcm: u32,
+    /// The card has no volume controls: the volume is applied to samples.
+    soft_volume: bool,
 }
 
 static SOUND: Mutex<Sound> = Mutex::new(Sound {
     card: None,
+    module: None,
     open: false,
     rate: 8000,
     channels: 1,
@@ -222,72 +122,52 @@ static SOUND: Mutex<Sound> = Mutex::new(Sound {
     submitted: 0,
     volume: 100 | 100 << 8,
     pcm: 100 | 100 << 8,
+    soft_volume: false,
 });
 
 /// What a process waiting for room in the ring blocks on (with a deadline
 /// of the next tick, when it looks again).
 const SOUND_KEY: u64 = 0x7E7E_0000_534E_4420;
 
-/// Find and start an AC'97 controller. Returns its description for the
-/// boot log, or None if there is none.
-pub fn init() -> Option<&'static str> {
-    // A virtio sound card first (made for virtual machines).
-    if let Some(v) = crate::virtio_snd::init() {
-        let any = v.any_rate();
-        SOUND.lock().card = Some(Card::Virtio(v));
-        return Some(if any { "virtio sound (any rate)" } else { "virtio sound (48 kHz)" });
+/// A sound card's driver has found and set up its card: it's /dev/dsp's
+/// now (one card: EBUSY if there's one).
+pub fn register_card(mut card: alloc::boxed::Box<dyn SoundCard>) -> Result<(), i64> {
+    let mut s = SOUND.lock();
+    if s.card.is_some() {
+        return Err(EBUSY);
     }
-    // A multimedia audio controller (class 4, subclass 1): AC'97.
-    let pci = crate::net::pci::scan().into_iter().find(|d| d.class == 0x04 && d.subclass == 0x01)?;
-    let (bar0, bar1) = (pci.bar(0), pci.bar(1));
-    if bar0 & 1 == 0 || bar1 & 1 == 0 {
-        return None; // AC'97 uses I/O ports
+    let (volume, pcm) = (s.volume, s.pcm);
+    s.soft_volume = !card.set_volume(volume, pcm);
+    s.card = Some(card);
+    s.module = crate::module::loading();
+    s.running = false;
+    s.tail = 0;
+    s.fill = 0;
+    Ok(())
+}
+
+/// The card's driver is going away: stop the card and give it back.
+pub fn unregister_card() {
+    let mut s = SOUND.lock();
+    if let Some(mut card) = s.card.take() {
+        card.shutdown();
     }
-    pci.enable();
-    let nam = (bar0 & !3) as u16;
-    let nabm = (bar1 & !3) as u16;
-    // DMA memory below 4 GiB: the descriptor list and the buffers.
-    let mut alloc = memory::FRAME_ALLOCATOR.lock();
-    let frames = alloc.as_mut()?;
-    let bdl_phys = frames.allocate_contiguous(1)?.start_address().as_u64();
-    let mut buf_phys = [0u64; BUFS];
-    for b in buf_phys.iter_mut() {
-        *b = frames.allocate_contiguous(1)?.start_address().as_u64();
+    s.module = None;
+    s.running = false;
+}
+
+/// Whether module `module`'s card is in use (/dev/dsp open).
+pub fn module_users(module: &str) -> usize {
+    let s = SOUND.lock();
+    (s.module.as_deref() == Some(module) && s.open) as usize
+}
+
+/// Forget module `module`'s card (it's being unloaded).
+pub fn forget_module(module: &str) {
+    let owned = SOUND.lock().module.as_deref() == Some(module);
+    if owned {
+        unregister_card();
     }
-    drop(alloc);
-    if bdl_phys >= 1 << 32 || buf_phys.iter().any(|&b| b >= 1 << 32) {
-        return None;
-    }
-    let mut card = Ac97 { nam, nabm, bdl_phys, buf_phys, vra: false };
-    unsafe { core::ptr::write_bytes(memory::phys_ptr(x86_64::PhysAddr::new(bdl_phys)), 0, 4096) };
-    for i in 0..BUFS {
-        unsafe { core::ptr::write_bytes(card.buf(i), 0, BUF_BYTES) };
-    }
-    // Out of cold reset, then wait for the codec.
-    card.out32(GLOB_CNT, 0x2);
-    let mut ready = false;
-    for _ in 0..1_000_000 {
-        if card.in32(GLOB_STA) & (1 << 8) != 0 {
-            ready = true;
-            break;
-        }
-    }
-    if !ready {
-        return None;
-    }
-    card.nam_write(NAM_RESET, 1);
-    card.nam_write(NAM_MASTER, 0x0000); // full volume, not muted
-    card.nam_write(NAM_HEADPHONE, 0x0000);
-    card.nam_write(NAM_PCM_OUT, 0x0808); // 0 dB
-    if card.nam_read(NAM_EXT_ID) & 1 != 0 {
-        let ctrl = card.nam_read(NAM_EXT_CTRL);
-        card.nam_write(NAM_EXT_CTRL, ctrl | 1);
-        card.vra = card.nam_read(NAM_EXT_CTRL) & 1 != 0;
-    }
-    card.reset_output();
-    let vra = card.vra;
-    SOUND.lock().card = Some(Card::Ac97(card));
-    Some(if vra { "AC'97 audio (any rate)" } else { "AC'97 audio (48 kHz)" })
 }
 
 pub fn present() -> bool {
@@ -297,29 +177,12 @@ pub fn present() -> bool {
 /// /proc/sound: the card, the program's format, and where the ring is.
 pub fn status() -> alloc::string::String {
     let s = SOUND.lock();
-    let card = match s.card.as_ref() {
-        None => return "No sound card\n".into(),
-        Some(Card::Virtio(v)) => {
-            return alloc::format!(
-                "virtio sound\nopen: {}\nformat: {} Hz, {} channel(s)\ncard rate: {} Hz\nring: tail {} fill {} queued {} running {}\n{}played: {} bytes\n",
-                s.open,
-                s.rate,
-                s.channels,
-                s.dev_rate,
-                s.tail,
-                s.fill,
-                s.queued(),
-                s.running,
-                v.describe(),
-                s.submitted
-            );
-        }
-        Some(Card::Ac97(c)) => c,
-    };
+    let Some(card) = s.card.as_ref() else { return "No sound card\n".into() };
     alloc::format!(
-        "AC'97 audio{}\nopen: {}\nformat: {} Hz, {} channel(s), {}\ncard rate: {} Hz\nfragment: {} bytes, {} queued at most\n\
-         ring: tail {} fill {} queued {} running {}\ncard: civ {} lvi {} sr {:#06x} picb {} cr {:#04x}\nplayed: {} bytes\n",
-        if card.vra { " (any rate)" } else { " (48 kHz)" },
+        "{}{}\nopen: {}\nformat: {} Hz, {} channel(s), {}\ncard rate: {} Hz\nfragment: {} bytes, {} queued at most\n\
+         ring: tail {} fill {} queued {} running {}\n{}played: {} bytes\n",
+        card.name(),
+        if card.any_rate() { " (any rate)" } else { " (48 kHz)" },
         s.open,
         s.rate,
         s.channels,
@@ -331,11 +194,7 @@ pub fn status() -> alloc::string::String {
         s.fill,
         s.queued(),
         s.running,
-        card.in8(PO_CIV),
-        card.in8(PO_LVI),
-        card.in16(PO_SR),
-        card.in16(PO_PICB),
-        card.in8(PO_CR),
+        card.describe(),
         s.submitted,
     )
 }
@@ -421,12 +280,12 @@ pub fn open_mixer() -> Result<(), i64> {
 }
 
 impl Sound {
-    fn card(&self) -> &Card {
-        self.card.as_ref().unwrap()
+    fn card(&self) -> &dyn SoundCard {
+        self.card.as_deref().unwrap()
     }
 
-    fn card_mut(&mut self) -> &mut Card {
-        self.card.as_mut().unwrap()
+    fn card_mut(&mut self) -> &mut dyn SoundCard {
+        self.card.as_deref_mut().unwrap()
     }
 
     /// Buffers handed to the card and not yet played (including the one
@@ -435,15 +294,7 @@ impl Sound {
         if !self.running {
             return 0;
         }
-        let card = match self.card() {
-            Card::Virtio(v) => return v.queued(),
-            Card::Ac97(c) => c,
-        };
-        if card.in16(PO_SR) & SR_HALTED != 0 {
-            return 0;
-        }
-        let civ = card.in8(PO_CIV) as usize % BUFS;
-        (self.tail + BUFS - civ) % BUFS
+        self.card().queued(self.tail)
     }
 
     /// Stop the card and start the ring over (nothing is queued).
@@ -500,16 +351,7 @@ impl Sound {
     /// Hand buffer `tail` (with `fill` bytes) to the card.
     fn submit(&mut self) {
         let (tail, fill, running) = (self.tail, self.fill, self.running);
-        match self.card_mut() {
-            Card::Ac97(card) => {
-                card.set_bd(tail, (fill / 2) as u16);
-                card.out8(PO_LVI, tail as u8);
-                if !running {
-                    card.out8(PO_CR, CR_RUN);
-                }
-            }
-            Card::Virtio(v) => v.submit(tail, fill),
-        }
+        self.card_mut().submit(tail, fill, running);
         self.running = true;
         self.submitted += fill as u64;
         self.tail = (tail + 1) % BUFS;
@@ -525,15 +367,14 @@ impl Sound {
             }
             self.submit();
         }
-        // (A virtio card has no volume control: the volume is applied
-        // here.)
-        let (l, r) = match self.card() {
-            Card::Virtio(_) => {
-                let scale = |v: i16, vol: u32| (v as i32 * vol as i32 / 100) as i16;
-                let (lv, rv) = ((self.volume & 0xff) * (self.pcm & 0xff) / 100, (self.volume >> 8 & 0xff) * (self.pcm >> 8 & 0xff) / 100);
-                (scale(l, lv), scale(r, rv))
-            }
-            Card::Ac97(_) => (l, r),
+        // (A card without volume controls, like virtio's: the volume is
+        // applied here.)
+        let (l, r) = if self.soft_volume {
+            let scale = |v: i16, vol: u32| (v as i32 * vol as i32 / 100) as i16;
+            let (lv, rv) = ((self.volume & 0xff) * (self.pcm & 0xff) / 100, (self.volume >> 8 & 0xff) * (self.pcm >> 8 & 0xff) / 100);
+            (scale(l, lv), scale(r, rv))
+        } else {
+            (l, r)
         };
         let p = unsafe { self.card().buf(self.tail).add(self.fill) };
         unsafe {
@@ -616,10 +457,8 @@ impl Sound {
         if queued == 0 {
             return self.fill;
         }
-        let left_in_current = match self.card() {
-            Card::Ac97(c) => c.in16(PO_PICB) as usize * 2,
-            Card::Virtio(_) => self.frag(), // (not known: the whole buffer)
-        };
+        // (Not known: the whole buffer.)
+        let left_in_current = self.card().left_in_current().unwrap_or_else(|| self.frag());
         (queued - 1) * self.frag() + left_in_current + self.fill
     }
 }
@@ -844,18 +683,6 @@ const MIXER_CAPS: u64 = 0xFC;
 const MIXER_STEREODEVS: u64 = 0xFB;
 const SOUND_MIXER_INFO: u64 = 0x805C_4D65;
 
-/// An OSS volume (left | right << 8, 0-100) as an AC'97 attenuation:
-/// `zero` is the register value for full volume (0 dB), 31 the quietest,
-/// and 0 mutes.
-fn ac97_volume(v: u32, zero: u16) -> u16 {
-    let atten = |x: u32| -> u16 { zero + ((100 - x.min(100)) as u16 * (31 - zero)) / 100 };
-    let (l, r) = (v & 0xff, (v >> 8) & 0xff);
-    if l == 0 && r == 0 {
-        return 0x8000; // mute
-    }
-    atten(l) << 8 | atten(r)
-}
-
 /// ioctl() on /dev/mixer: the master and PCM volumes.
 pub fn mixer_ioctl(request: u64, arg: u64) -> i64 {
     let dir = request >> 30;
@@ -864,8 +691,10 @@ pub fn mixer_ioctl(request: u64, arg: u64) -> i64 {
     if request == SOUND_MIXER_INFO {
         // struct mixer_info { char id[16]; char name[32]; int modify_counter; int fillers[10]; }
         let mut info = [0u8; 92];
-        info[..5].copy_from_slice(b"AC97\0");
-        info[16..32].copy_from_slice(b"AC'97 audio\0\0\0\0\0");
+        let name = SOUND.lock().card.as_ref().map_or("none", |c| c.name());
+        info[..9].copy_from_slice(b"Palladium");
+        let n = name.len().min(31);
+        info[16..16 + n].copy_from_slice(&name.as_bytes()[..n]);
         return write_bytes(arg, &info);
     }
     if request == OSS_GETVERSION {
@@ -892,17 +721,11 @@ pub fn mixer_ioctl(request: u64, arg: u64) -> i64 {
             }
             if nr == MIXER_VOLUME {
                 s.volume = v;
-                if let Card::Ac97(c) = s.card() {
-                    let reg = ac97_volume(v, 0);
-                    c.nam_write(NAM_MASTER, reg);
-                    c.nam_write(NAM_HEADPHONE, reg);
-                }
             } else {
                 s.pcm = v;
-                if let Card::Ac97(c) = s.card() {
-                    c.nam_write(NAM_PCM_OUT, ac97_volume(v, 8));
-                }
             }
+            let (volume, pcm) = (s.volume, s.pcm);
+            s.soft_volume = !s.card_mut().set_volume(volume, pcm);
             write_ints(arg, &[v as i32])
         }
         (3, _) => -EINVAL,

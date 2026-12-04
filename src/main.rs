@@ -157,9 +157,6 @@ extern crate alloc;
                 ),
             }
         }
-        if let Some(card) = palladiumos::sound::init() {
-            boot_ok!("Found a sound card: {} (/dev/dsp, /dev/mixer)", card);
-        }
         mount_filesystems();
         // The initramfs (the bootloader's ramdisk): the kernel's modules.
         match palladiumos::initramfs::from_boot_info(boot_info) {
