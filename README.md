@@ -63,6 +63,7 @@ Log in as <code>root</code>; there's no password until you set one with <code>pa
   <li><b>Runs Linux programs unchanged</b>: it implements the Linux x86_64 system calls, so static and dynamic programs built for musl or glibc just run.</li>
   <li><b>Multitasking on every CPU core</b>: processes, threads, signals, pipes, pseudo-terminals and job control.</li>
   <li><b>Desktops</b>: an X server with IceWM and fvwm95; Wayland with labwc and its sfwbar taskbar, or Weston, running X programs through Xwayland; OpenGL in software; and a graphical login (XDM, or greetd for X and Wayland sessions).</li>
+  <li><b>Loadable kernel modules</b>: drivers and filesystems (sound cards, XFS, the host's shared folder) load at boot for the hardware found, from the palladium-firmware bundle; <code>modprobe</code>, <code>rmmod</code> and <code>lsmod</code> work.</li>
   <li><b>Init system</b>: OpenRC, with services for SSH, logging, cron and network time.</li>
   <li><b>Filesystems</b>: ext2 (read and write), XFS (read-only), <code>/proc</code>, <code>/dev</code>, and a folder shared with the host.</li>
   <li><b>Networking</b>: TCP/IP over IPv4 and IPv6, DHCP, DNS, an SSH server, and a web browser.</li>
