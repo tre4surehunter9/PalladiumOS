@@ -3353,6 +3353,17 @@ fn dropbear_ssh_over_loopback() {
     let out = file("/tmp/ssh.out");
     assert!(out.contains("over ssh\n0\nnot a tty"), "{}", out);
     assert_eq!(sh("ls /etc/dropbear | grep -q _host_key"), 0, "a host key was made");
+    // The server is a daemon in a session of its own: nothing waits for it
+    // to finish exiting after its SIGTERM, so wait here (the next tests
+    // count what's left), then let the kernel reap it.
+    for _ in 0..100 {
+        if process::list().iter().all(|p| p.0 == 0 || !p.2.contains("dropbear") || matches!(p.3, process::State::Zombie(_))) {
+            break;
+        }
+        assert_eq!(sh("busybox sleep 0.1"), 0);
+    }
+    assert_eq!(sh("true"), 0); // (its zombie reaped when this ends)
+    assert!(only_kernel_left(), "{:?}", process::list());
 }
 
 #[test_case]
